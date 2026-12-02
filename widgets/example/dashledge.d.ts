@@ -24,7 +24,7 @@ declare namespace DashledgeView {
     label: string;
     /** A second line, such as a status (up to 120 characters). */
     detail?: string;
-    /** A heading the settings list files it under, such as a room (up to 48 characters). Options without one are listed under "Other". Dashledge 0.29.0 and later. */
+    /** A heading the settings list files it under, such as a room (up to 48 characters). Options without one are listed under "Other". Dashledge 0.30.0 and later. */
     group?: string;
   }
 
