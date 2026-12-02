@@ -118,6 +118,50 @@ test('a touch command reaches the collector only on screen, right after a touch'
   assert.equal(calls.length, count);
 });
 
+test('a connector touch command reaches the connector only on screen, right after a touch', async () => {
+  const {frame, posted} = fakeFrame();
+  const entry = {frame, viewer: 'v-ct', feed: 'f-ct', commands: [], connectorCommands: ['call', 'watch'], connectorTouchCommands: ['call']};
+  const call = id => handleMessage(entry, {type: 'command', id, name: 'call', args: {domain: 'lock', service: 'unlock'}});
+  const before = calls.length;
+
+  // No touch: refused before Rust hears of it. An ungated connector command still goes through.
+  await call(1);
+  assert.equal(posted.at(-1)[0].error, 'This works only after a tap in the widget');
+  assert.equal(calls.length, before);
+  await handleMessage(entry, {type: 'command', id: 2, name: 'watch', args: {ids: ['light.a']}});
+  assert.deepEqual(calls.at(-1), ['package_command', {id: 'f-ct', viewer: 'v-ct', name: 'watch', args: {ids: ['light.a']}}]);
+
+  // A stale touch is refused; a fresh one goes through.
+  frame.__lastTouch = Date.now() - 5000;
+  await call(3);
+  assert.equal(posted.at(-1)[0].error, 'This works only after a tap in the widget');
+  frame.__lastTouch = Date.now();
+  await call(4);
+  assert.deepEqual(calls.at(-1), ['package_command', {id: 'f-ct', viewer: 'v-ct', name: 'call', args: {domain: 'lock', service: 'unlock'}}]);
+
+  // A hidden page posting in a loop right after a touch is refused every time.
+  frame.closest = selector => selector === '[hidden]' ? {} : null;
+  globalThis.document = {hidden: false};
+  const count = calls.length;
+  try {
+    for (let id = 10; id < 20; id++) {
+      frame.__lastTouch = Date.now();
+      await call(id);
+    }
+  } finally {
+    delete globalThis.document;
+  }
+  assert.equal(calls.length, count);
+  assert.equal(posted.at(-1)[0].error, 'This works only while the widget is on screen');
+
+  // Gating a name the connector doesn't declare never lets it through.
+  const stray = fakeFrame();
+  await handleMessage({frame: stray.frame, viewer: 'v-cs', feed: 'f-cs', commands: [], connectorCommands: [], connectorTouchCommands: ['call']},
+    {type: 'command', id: 30, name: 'call', args: {}});
+  assert.equal(stray.posted.at(-1)[0].error, 'Unknown widget command');
+  assert.equal(calls.length, count);
+});
+
 test('a link opens only with the permission, on screen, once per tap', async () => {
   const {frame, posted} = fakeFrame();
   const entry = {frame, viewer: 'v-link', feed: 'f-link', commands: [], permissions: ['links'], linkTouch: null, linkFocusSpent: false};

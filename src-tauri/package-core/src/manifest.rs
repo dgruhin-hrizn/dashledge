@@ -201,7 +201,8 @@ pub struct Setting {
     pub ordered: bool,
 }
 
-/// The most options a view may offer for one dynamic setting, and a multi value's length.
+/// The most values a multi or names setting holds. A view may offer more options than
+/// this for one dynamic setting (512, `MAX_OFFERED` in ui/package-choices.js) to pick from.
 pub const MAX_CHOICES: usize = 64;
 
 /// The most hosts a connector may declare. Each is a grant the user approves, so a
@@ -845,6 +846,11 @@ pub struct Connector {
     /// answers them with `dashledge.onCommand(name, handler)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
+    /// Commands that change something in the world, such as unlocking a door or switching
+    /// a light. The bridge forwards them only while the frame is on screen, right after a
+    /// touch in it or with keyboard focus in it. Each one must also be in `commands`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub touch_commands: Vec<String>,
 }
 fn default_storage() -> u32 {
     64 * 1024
@@ -1281,6 +1287,10 @@ pub fn validate(raw: &Value, origin: Origin) -> Result<Manifest, String> {
             if ["action", "image", "model"].contains(&command.as_str()) {
                 return fail(format!("“{command}” is reserved; choose another command name."));
             }
+        }
+        unique(connector.touch_commands.iter().map(String::as_str), "Touch command")?;
+        if let Some(stray) = connector.touch_commands.iter().find(|c| !connector.commands.contains(c)) {
+            return fail(format!("Touch command “{stray}” must also be in `connector.commands`."));
         }
     }
     let mut granted = HashSet::new();
@@ -2221,6 +2231,25 @@ mod tests {
         assert_eq!(shown["collector"]["touchCommands"], json!(["power"]));
         let plain = serde_json::to_value(touch(json!(["refresh"]), json!([])).unwrap()).unwrap();
         assert!(plain["collector"].get("touchCommands").is_none());
+    }
+
+    #[test]
+    fn connector_touch_commands_must_be_declared_commands() {
+        let touch = |commands: Value, gated: Value| {
+            let mut p = installed();
+            p["connector"]["commands"] = commands;
+            p["connector"]["touchCommands"] = gated;
+            validate(&p, Origin::Installed)
+        };
+        let ok = touch(json!(["call", "refresh"]), json!(["call"])).unwrap();
+        assert_eq!(ok.connector.as_ref().unwrap().touch_commands, vec!["call"]);
+        let err = touch(json!(["refresh"]), json!(["call"])).unwrap_err();
+        assert!(err.contains("must also be in `connector.commands`"), "{err}");
+        assert!(touch(json!(["call"]), json!(["call", "call"])).is_err(), "listed twice");
+        // Serialized for the UI as `touchCommands`, and left out when empty.
+        assert_eq!(serde_json::to_value(&ok).unwrap()["connector"]["touchCommands"], json!(["call"]));
+        let plain = serde_json::to_value(touch(json!(["refresh"]), json!([])).unwrap()).unwrap();
+        assert!(plain["connector"].get("touchCommands").is_none());
     }
 }
 
