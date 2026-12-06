@@ -97,16 +97,18 @@ pub fn restart_markets() {
 pub fn shutdown() {
     FEEDS.lock().unwrap().clear();
 }
+/// The Node runtime bundled with the app, which prepare-widget-runtime puts there.
+const NODE: &str = if cfg!(windows) { "runtime/node.exe" } else { "runtime/node" };
 fn assets(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let root = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let node = root.join("runtime/node");
+    let node = root.join(NODE);
     if node.is_file() {
         return Ok((root.join("widgets"), node));
     }
     #[cfg(debug_assertions)]
     {
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let node = project.join("runtime/node");
+        let node = project.join(NODE);
         return Ok((
             project.join("../widgets"),
             if node.is_file() { node } else { "node".into() },
@@ -438,6 +440,15 @@ pub fn serve(req: Request<Vec<u8>>, res: &mut Response<Cow<'static, [u8]>>) {
             fs::read(dir.join(&info.manifest.icon)).ok().map(|bytes| (bytes, mime))
         });
         *res = match icon {
+            Some((bytes, mime)) => Response::builder().header("Content-Type", mime)
+                .header("X-Content-Type-Options", "nosniff").body(Cow::Owned(bytes)).unwrap(),
+            None => Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap(),
+        };
+        return;
+    }
+    // A page's wallpaper, by the ID Pages & layouts saved (`wallpaper.rs`).
+    if let Some(id) = req.uri().path().strip_prefix("/page-wallpaper/") {
+        *res = match crate::wallpaper::serve(id) {
             Some((bytes, mime)) => Response::builder().header("Content-Type", mime)
                 .header("X-Content-Type-Options", "nosniff").body(Cow::Owned(bytes)).unwrap(),
             None => Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap(),
