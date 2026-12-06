@@ -2,8 +2,8 @@ name: Signed Windows build
 
 # Builds Dashledge for Windows from main and signs it through SignPath, under
 # CODE_SIGNING_POLICY.md. It signs in two passes, because the installer carries the program:
-# first Dashledge's program, then the installer bundled around the signed program. Each pass
-# waits for an approver to approve its signing request in SignPath.
+# first Dashledge's program, then the installer bundled again around the signed program. Each
+# pass waits for an approver to approve its signing request in SignPath.
 #
 # It starts only by hand, from main, once the repository has SignPath set up:
 # - the variable SIGNPATH_ORGANIZATION_ID, and optionally SIGNPATH_PROJECT_SLUG (default
@@ -43,20 +43,15 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
-      # The program alone; the installer is bundled after the program is signed.
-      - run: npx tauri build --no-bundle
-      # Cargo names the program for the crate; Tauri may copy it under the product name.
-      - id: built
-        shell: pwsh
-        run: |
-          $name = @('Dashledge.exe', 'edge-starter.exe') | Where-Object { Test-Path "src-tauri/target/release/$_" } | Select-Object -First 1
-          if (-not $name) { throw 'The build left no program in src-tauri/target/release.' }
-          "name=$name" >> $env:GITHUB_OUTPUT
+      # Bundling patches the bundle type into the program, so the program is signed after a
+      # first bundle and the installer is bundled again around it. packages.yml checks that a
+      # second bundle leaves the program byte for byte as it was.
+      - run: npx tauri build
       - id: program
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dashledge-program-unsigned
-          path: src-tauri/target/release/${{ steps.built.outputs.name }}
+          path: src-tauri/target/release/edge-starter.exe
           if-no-files-found: error
           retention-days: 1
       - uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
@@ -69,16 +64,15 @@ jobs:
           github-artifact-id: ${{ steps.program.outputs.artifact-id }}
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed-program
-      - name: Put the signed program in place
+      - name: Bundle the installer around the signed program
         shell: pwsh
-        env:
-          PROGRAM: ${{ steps.built.outputs.name }}
         run: |
-          $signed = "signed-program/$env:PROGRAM"
-          $status = (Get-AuthenticodeSignature $signed).Status
-          if ($status -ne 'Valid') { throw "The signed program's signature is $status." }
-          Copy-Item $signed "src-tauri/target/release/$env:PROGRAM" -Force
-      - run: npx tauri bundle --bundles nsis
+          $program = 'src-tauri/target/release/edge-starter.exe'
+          Copy-Item signed-program/edge-starter.exe $program -Force
+          npx tauri bundle --bundles nsis
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $status = (Get-AuthenticodeSignature $program).Status
+          if ($status -ne 'Valid') { throw "After bundling, the program's signature is $status." }
       - id: installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -98,12 +92,10 @@ jobs:
           output-artifact-directory: signed-installer
       - name: Check both signatures
         shell: pwsh
-        env:
-          PROGRAM: ${{ steps.built.outputs.name }}
         run: |
           $installer = Get-ChildItem signed-installer -Filter *.exe | Select-Object -First 1
           if (-not $installer) { throw 'SignPath returned no installer.' }
-          foreach ($file in @($installer.FullName, "src-tauri/target/release/$env:PROGRAM")) {
+          foreach ($file in @($installer.FullName, 'src-tauri/target/release/edge-starter.exe')) {
             $signature = Get-AuthenticodeSignature $file
             if ($signature.Status -ne 'Valid') { throw "$file is $($signature.Status)." }
             "$file — $($signature.SignerCertificate.Subject)"
