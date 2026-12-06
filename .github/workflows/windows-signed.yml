@@ -1,0 +1,116 @@
+name: Signed Windows build
+
+# Builds Dashledge for Windows from main and signs it through SignPath, under
+# CODE_SIGNING_POLICY.md. It signs in two passes, because the installer carries the program:
+# first Dashledge's program, then the installer bundled around the signed program. Each pass
+# waits for an approver to approve its signing request in SignPath.
+#
+# It starts only by hand, from main, once the repository has SignPath set up:
+# - the variable SIGNPATH_ORGANIZATION_ID, and optionally SIGNPATH_PROJECT_SLUG (default
+#   dashledge) and SIGNPATH_SIGNING_POLICY_SLUG (default release-signing);
+# - the secret SIGNPATH_API_TOKEN, for a SignPath CI user that may submit to that policy;
+# - SignPath artifact configurations named program and installer: a zip holding one .exe each.
+# It uses no cache, so nothing a pull request's build left behind reaches a signed file.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-signed
+  cancel-in-progress: false
+
+env:
+  SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'dashledge' }}
+  SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+
+jobs:
+  windows:
+    name: Signed package (Windows)
+    if: github.ref == 'refs/heads/main' && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # SignPath reads this job's details and downloads its artifacts with the job's token.
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      # The program alone; the installer is bundled after the program is signed.
+      - run: npx tauri build --no-bundle
+      # Cargo names the program for the crate; Tauri may copy it under the product name.
+      - id: built
+        shell: pwsh
+        run: |
+          $name = @('Dashledge.exe', 'edge-starter.exe') | Where-Object { Test-Path "src-tauri/target/release/$_" } | Select-Object -First 1
+          if (-not $name) { throw 'The build left no program in src-tauri/target/release.' }
+          "name=$name" >> $env:GITHUB_OUTPUT
+      - id: program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashledge-program-unsigned
+          path: src-tauri/target/release/${{ steps.built.outputs.name }}
+          if-no-files-found: error
+          retention-days: 1
+      - uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: program
+          github-artifact-id: ${{ steps.program.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-program
+      - name: Put the signed program in place
+        shell: pwsh
+        env:
+          PROGRAM: ${{ steps.built.outputs.name }}
+        run: |
+          $signed = "signed-program/$env:PROGRAM"
+          $status = (Get-AuthenticodeSignature $signed).Status
+          if ($status -ne 'Valid') { throw "The signed program's signature is $status." }
+          Copy-Item $signed "src-tauri/target/release/$env:PROGRAM" -Force
+      - run: npx tauri bundle --bundles nsis
+      - id: installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashledge-installer-unsigned
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 1
+      - uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-installer
+      - name: Check both signatures
+        shell: pwsh
+        env:
+          PROGRAM: ${{ steps.built.outputs.name }}
+        run: |
+          $installer = Get-ChildItem signed-installer -Filter *.exe | Select-Object -First 1
+          if (-not $installer) { throw 'SignPath returned no installer.' }
+          foreach ($file in @($installer.FullName, "src-tauri/target/release/$env:PROGRAM")) {
+            $signature = Get-AuthenticodeSignature $file
+            if ($signature.Status -ne 'Valid') { throw "$file is $($signature.Status)." }
+            "$file — $($signature.SignerCertificate.Subject)"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashledge-windows-x64-signed
+          path: signed-installer/*.exe
+          if-no-files-found: error
+          retention-days: 30

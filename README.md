@@ -44,6 +44,7 @@ Dashledge turns the 14.5″, 2560 × 720 CORSAIR XENEON EDGE touchscreen into a 
 - [FAQ](#faq)
 - [Development](#development)
 - [Contributing](#contributing)
+- [Code signing policy](#code-signing-policy)
 - [Upstream credit](#upstream-credit)
 
 ## See it on the ledge
@@ -405,6 +406,10 @@ Signing, releases and the README screenshots are maintainer tasks, described in 
 ## Contributing
 
 Bug fixes, widget improvements and docs are all welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before you open a pull request: it covers the title and description format, the checks that run, and review. Building a plugin? You don’t need a pull request here. Build it in your own repository and [submit it to the Plugin Directory](widgets/README.md#publish-to-the-plugin-directory). For something bigger, open an [issue](https://github.com/dgruhin-hrizn/dashledge/issues) first. Found a security problem? Don’t open an issue: report it privately as [`SECURITY.md`](SECURITY.md) explains.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Dashledge's Windows releases will be signed under the [code signing policy](CODE_SIGNING_POLICY.md), which also says who approves signing and what Dashledge contacts on its own.
 
 ## Upstream credit
 
