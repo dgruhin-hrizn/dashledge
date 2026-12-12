@@ -518,6 +518,13 @@ mod native {
         build_view(app, window, &placed.address, placed.rect, false, load_here, |_| {})
     }
 
+    /// What shows behind a page that paints no background of its own. The Edge's views stay
+    /// black, like the dashboard around them. A sign-in window's is white, as in a browser: a
+    /// plain sign-in form, or any page without a background, is black text and would not show.
+    fn backdrop(sign_in: bool) -> (u8, u8, u8, u8) {
+        if sign_in { (255, 255, 255, 255) } else { (0, 0, 0, 255) }
+    }
+
     /// A page view in `window`, in the web page data store every view shares. A view for the
     /// Edge leaves the keyboard where it was; a sign-in window's view takes it. `landed` hears
     /// the address of each page the view starts and finishes loading.
@@ -531,6 +538,7 @@ mod native {
             let front = if focused { None } else { front::current() };
             let built = configure(WebViewBuilder::new(), address, rect, load_here)
                 .with_focused(focused)
+                .with_background_color(backdrop(focused))
                 .with_on_page_load_handler(move |_, url| landed(url))
                 .with_data_store_identifier(STORE)
                 .build_as_child(window);
@@ -548,6 +556,7 @@ mod native {
                 let context = context.as_mut().unwrap();
                 configure(WebViewBuilder::new_with_web_context(context), address, rect, load_here)
                     .with_focused(focused)
+                    .with_background_color(backdrop(focused))
                     .with_on_page_load_handler(move |_, url| landed(url))
                     .build_as_child(window)
                     .map_err(|e| e.to_string())
