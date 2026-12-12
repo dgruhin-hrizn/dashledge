@@ -191,7 +191,11 @@ function target(entry, view) {
     return [Math.round((wx - view.rect.x) * 10) / 10, Math.round((wy - view.rect.y) * 10) / 10];
   };
   const send = input => invoke('web_view_input', {feed: entry.feed, viewer: entry.viewer, input});
-  let dragging = false;
+  // A drag's steps go one at a time. Rust runs each command as a task of its own, so an end
+  // sent while the start was still out could overtake it, and the page would keep a mouse
+  // button the finger had already let go.
+  let dragging = false, steps = Promise.resolve();
+  const inOrder = input => { steps = steps.then(() => send(input)).catch(() => {}); };
   return {
     entry,
     // Swipes belong to the page while a double tap handed them over.
@@ -206,7 +210,7 @@ function target(entry, view) {
       if (phase === 'end') dragging = false;
       direct(view, true);
       const [px, py] = local(x, y);
-      send({kind: 'drag', phase, x: px, y: py}).catch(() => {});
+      inOrder({kind: 'drag', phase, x: px, y: py});
     },
     // A tap clicks; a second tap close by hands swipes over instead of clicking again.
     async tap(x, y) {

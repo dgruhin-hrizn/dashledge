@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 const calls = [];
 let shownIDs = null;
 let fieldAnswer = null;
+// While set, a drag's start isn't answered until it resolves.
+let dragGate = null;
 const realSetInterval = setInterval;
 globalThis.setInterval = (fn, ms) => realSetInterval(fn, ms).unref();
 globalThis.requestAnimationFrame = fn => setTimeout(fn, 0);
@@ -24,6 +26,7 @@ window.parent = {document: {body: {classList: {contains: name => name === 'edge-
 window.frameElement = null;
 window.__TAURI__ = {core: {invoke: async (cmd, args) => {
   calls.push([cmd, args]);
+  if (dragGate && args.input?.kind === 'drag' && args.input.phase === 'start') await dragGate;
   if (cmd === 'web_views_sync') return shownIDs ?? args.views.map(v => v.feed + ':' + v.viewer);
   if (cmd === 'web_view_input') return args.input.kind === 'field' ? fieldAnswer : null;
   return 'done';
@@ -196,5 +199,32 @@ test('a native tap opens the keyboard once the field it focused is new, however 
   assert.equal(opened.length, 2);
   assert.ok(entry.frame.__lastTouch > 0);
   fieldAnswer = null;
+  await send(2, 'webview.hide');
+});
+
+test('a drag’s steps reach Rust one at a time, so an end never overtakes its start', async () => {
+  const {send} = entryFor('drag');
+  await send(1, 'webview.show');
+  const page = webViews.at(300, 100);
+  assert.ok(page);
+  const viewer = page.entry.viewer;
+  const phases = () => calls.filter(([cmd, args]) => cmd === 'web_view_input' && args.viewer === viewer && args.input.kind === 'drag').map(([, args]) => args.input.phase);
+  const before = phases().length;
+  let answer;
+  dragGate = new Promise(resolve => { answer = resolve; });
+  // A quick flick: the start, a move and the end arrive together.
+  page.drag('start', 300, 100);
+  page.drag('move', 300, 140);
+  page.drag('end', 300, 150);
+  await settle();
+  assert.deepEqual(phases().slice(before), ['start'], 'nothing follows a start Rust hasn’t answered');
+  answer();
+  dragGate = null;
+  await settle();
+  assert.deepEqual(phases().slice(before), ['start', 'move', 'end']);
+  // A move without a start sends nothing.
+  page.drag('move', 300, 160);
+  await settle();
+  assert.equal(phases().length, before + 3);
   await send(2, 'webview.hide');
 });
