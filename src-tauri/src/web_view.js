@@ -97,22 +97,34 @@
     };
     const position = n => axis === 'y' ? n.scrollTop : n.scrollLeft;
     // The page scrolls past a table, a list or a map under the finger: the outermost area that
-    // scrolls this way moves, as the page's own scroll does. A double tap hands swipes to what's
-    // under the finger instead.
-    let outer = null;
+    // scrolls this way moves, as the page's own scroll does. Once it is at its end, the next
+    // one in takes the swipe, so a list inside a page that can't move still scrolls. A double
+    // tap hands swipes to what's under the finger instead.
+    const areas = [];
     for (let n = p.el, i = 0; n && n.nodeType === 1 && i < 256; i++) {
-      if (scrolls(n)) outer = n;
+      if (scrolls(n)) areas.push(n);
       n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
     }
-    if (outer) {
-      const before = position(outer);
-      outer.scrollBy({left: dx, top: dy, behavior: 'instant'});
-      if (position(outer) !== before) return true;
+    for (const area of areas.reverse()) {
+      const before = position(area);
+      area.scrollBy({left: dx, top: dy, behavior: 'instant'});
+      if (position(area) !== before) return true;
     }
     const doc = p.el ? p.el.ownerDocument : document;
     (doc.scrollingElement || doc.documentElement).scrollBy({left: dx, top: dy, behavior: 'instant'});
     if (doc !== document) (document.scrollingElement || document.documentElement).scrollBy({left: dx, top: dy, behavior: 'instant'});
     return true;
+  }
+  // On the Mac, whether a real click at the point would open a picker of the system's own: a
+  // menu for a <select>, a color panel. Touch can't reach those, and a menu holds the app
+  // until a mouse closes it, so Rust replays that tap here instead (`tap`, above).
+  if (op.kind === 'picker') {
+    const p = at();
+    let el = p.el && p.el.closest('select,input,label');
+    if (el && el.tagName === 'LABEL') el = el.control;
+    if (!el) return false;
+    if (el.tagName === 'SELECT') return !el.multiple && !(el.size > 1);
+    return el.tagName === 'INPUT' && /^(file|color)$/i.test(el.getAttribute('type') || '');
   }
   // On the Mac, how a drag a double tap handed to the page plays: 'scroll' over an area that
   // scrolls inside the page's own scroll (a table, a list), so it moves as under two fingers

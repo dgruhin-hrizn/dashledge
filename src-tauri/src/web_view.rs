@@ -230,6 +230,19 @@ pub fn tap_steps(input: &Input) -> Option<Vec<(i32, f64, f64)>> {
     point_ok(&[x, y]).then(|| [0, 1, 3].into_iter().map(|kind| (kind, x, y)).collect())
 }
 
+/// The script that asks the page whether a real click at `x`, `y` would open a picker of the
+/// system's own, such as a `<select>`'s menu (`picker` in `web_view.js`).
+pub fn picker_script(x: f64, y: f64, zoom: f64) -> Option<String> {
+    point_ok(&[x, y]).then(|| kit_call(&serde_json::json!({"kind": "picker", "x": x, "y": y, "zoom": zoom})))
+}
+
+/// The page's answer to `picker_script`. Only a plain `true` keeps the tap in the script: the
+/// Edge's touches can't reach a menu of the system's, and it would hold the app until a mouse
+/// closed it.
+pub fn opens_picker(answer: Option<&str>) -> bool {
+    answer.is_some_and(|json| json.trim() == "true")
+}
+
 /// How the Mac plays a drag a double tap handed to the page. The page says which, at the
 /// drag's start (`grab_script`): an area that scrolls inside the page's own scroll (a table,
 /// a list) is `Scroll`, a trackpad scroll that stays where the finger first touched, as two
@@ -294,16 +307,28 @@ pub fn drag_mode(drag: &mut Option<PageDrag>, at: (f64, f64), mode: DragMode) ->
     steps
 }
 
-/// The native events for one move or the end of a drag.
-pub fn drag_step(drag: &mut Option<PageDrag>, phase: DragPhase, x: f64, y: f64) -> Vec<DragStep> {
-    if !point_ok(&[x, y]) {
-        return vec![];
+/// Let go of the drag in progress: a held mouse button is released where the finger last was,
+/// and a trackpad scroll that began ends. A drag whose end never came, or came with a point
+/// out of range, must not leave the page holding a button.
+pub fn drag_release(drag: &mut Option<PageDrag>) -> Vec<DragStep> {
+    match drag.take() {
+        Some(PageDrag { mode: Some(DragMode::Mouse), last, .. }) => vec![DragStep::Mouse(3, last.0, last.1)],
+        Some(PageDrag { mode: Some(DragMode::Scroll), began: true, at, .. }) => vec![DragStep::Wheel(at.0, at.1, 0.0, 0.0, 4)],
+        _ => vec![],
     }
+}
+
+/// The native events for one move or the end of a drag. A start lets go of a drag that never
+/// ended before it begins the next.
+pub fn drag_step(drag: &mut Option<PageDrag>, phase: DragPhase, x: f64, y: f64) -> Vec<DragStep> {
+    let in_range = point_ok(&[x, y]);
     match phase {
         DragPhase::Start => {
+            let left = drag_release(drag);
             drag_begin(drag, x, y);
-            vec![]
+            left
         }
+        DragPhase::Move if !in_range => vec![],
         DragPhase::Move => {
             let Some(d) = drag.as_mut() else { return vec![] };
             let (dx, dy) = (x - d.last.0, y - d.last.1);
@@ -318,11 +343,12 @@ pub fn drag_step(drag: &mut Option<PageDrag>, phase: DragPhase, x: f64, y: f64) 
                 }
             }
         }
-        DragPhase::End => match drag.take() {
-            Some(PageDrag { mode: Some(DragMode::Mouse), .. }) => vec![DragStep::Mouse(3, x, y)],
-            Some(PageDrag { mode: Some(DragMode::Scroll), began: true, at, .. }) => vec![DragStep::Wheel(at.0, at.1, 0.0, 0.0, 4)],
-            _ => vec![],
-        },
+        DragPhase::End => {
+            if let Some(d) = drag.as_mut().filter(|_| in_range) {
+                d.last = (x, y);
+            }
+            drag_release(drag)
+        }
     }
 }
 
@@ -331,7 +357,9 @@ pub fn grab_script(x: f64, y: f64, zoom: f64) -> Option<String> {
     point_ok(&[x, y]).then(|| kit_call(&serde_json::json!({"kind": "grab", "x": x, "y": y, "zoom": zoom})))
 }
 
-/// The title of a sign-in window: the page's host, or the address if it has none.
+/// The title of a sign-in window: the page's host, or the address if it has none. The window
+/// has no address bar, so the title follows the page as it loads (`sign_in`): the user sees
+/// which site a password is about to go to, wherever the page has gone since it opened.
 pub fn sign_in_title(address: &str) -> String {
     let host = tauri::Url::parse(address).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| clean(address, 80));
     format!("Sign in to {host}")
@@ -487,12 +515,13 @@ mod native {
                 });
             }
         };
-        build_view(app, window, &placed.address, placed.rect, false, load_here)
+        build_view(app, window, &placed.address, placed.rect, false, load_here, |_| {})
     }
 
     /// A page view in `window`, in the web page data store every view shares. A view for the
-    /// Edge leaves the keyboard where it was; a sign-in window's view takes it.
-    fn build_view(app: &AppHandle, window: &tauri::Window, address: &str, rect: (f64, f64, f64, f64), focused: bool, load_here: impl Fn(String) + 'static) -> Result<WebView, String> {
+    /// Edge leaves the keyboard where it was; a sign-in window's view takes it. `landed` hears
+    /// the address of each page the view starts and finishes loading.
+    fn build_view(app: &AppHandle, window: &tauri::Window, address: &str, rect: (f64, f64, f64, f64), focused: bool, load_here: impl Fn(String) + 'static, landed: impl Fn(String) + 'static) -> Result<WebView, String> {
         // `configure` is called in each branch: the builder borrows Windows's WebContext only
         // while the view is built, which a closure shared by both branches can't express.
         #[cfg(target_os = "macos")]
@@ -502,6 +531,7 @@ mod native {
             let front = if focused { None } else { front::current() };
             let built = configure(WebViewBuilder::new(), address, rect, load_here)
                 .with_focused(focused)
+                .with_on_page_load_handler(move |_, url| landed(url))
                 .with_data_store_identifier(STORE)
                 .build_as_child(window);
             front::restore(front);
@@ -518,6 +548,7 @@ mod native {
                 let context = context.as_mut().unwrap();
                 configure(WebViewBuilder::new_with_web_context(context), address, rect, load_here)
                     .with_focused(focused)
+                    .with_on_page_load_handler(move |_, url| landed(url))
                     .build_as_child(window)
                     .map_err(|e| e.to_string())
             })
@@ -566,10 +597,13 @@ mod native {
         })
     }
 
-    /// A handed-over drag starts; it waits for the page to say how it plays. Main thread.
+    /// A handed-over drag starts; it waits for the page to say how it plays. A drag before it
+    /// that never ended is let go first. Main thread.
     #[cfg(target_os = "macos")]
-    pub fn drag_begin(id: &str, x: f64, y: f64) -> bool {
-        with_drag(id, |d| super::drag_begin(d, x, y))
+    pub fn drag_begin(id: &str, x: f64, y: f64) -> Result<bool, String> {
+        let (left, began) = with_drag(id, |d| (drag_release(d), super::drag_begin(d, x, y)));
+        play(id, left)?;
+        Ok(began)
     }
 
     /// The page answered for the drag that started at `at`. Main thread.
@@ -642,7 +676,14 @@ mod native {
                 });
             }
         };
-        let view = match build_view(app, &window, &address, (0.0, 0.0, size.width, size.height), true, load_here) {
+        // The title names the site the page is on now, not only the one it opened at.
+        let landed = {
+            let window = window.clone();
+            move |url: String| {
+                let _ = window.set_title(&sign_in_title(&url));
+            }
+        };
+        let view = match build_view(app, &window, &address, (0.0, 0.0, size.width, size.height), true, load_here, landed) {
             Ok(view) => view,
             Err(e) => {
                 let _ = win.destroy();
@@ -855,7 +896,7 @@ pub async fn web_view_input(app: tauri::AppHandle, window: tauri::Window, feed: 
                 return Ok(None);
             }
             let bid = id.clone();
-            if !native::on_main(&app, move || native::drag_begin(&bid, x, y)).await? {
+            if !native::on_main(&app, move || native::drag_begin(&bid, x, y)).await?? {
                 return Ok(None);
             }
             let answer = native::ask(&app, id.clone(), move |v| grab_script(x, y, v.zoom)).await?;
@@ -863,13 +904,18 @@ pub async fn web_view_input(app: tauri::AppHandle, window: tauri::Window, feed: 
             native::on_main(&app, move || native::drag_mode(&id, (x, y), mode)).await??;
             return Ok(None);
         }
+        // A tap that would open a picker of the system's own stays in the script, below.
         #[cfg(target_os = "macos")]
         if let Some(steps) = tap_steps(&input) {
-            let mid = id.clone();
-            native::on_main(&app, move || native::mouse(&mid, &steps)).await??;
-            tokio::time::sleep(std::time::Duration::from_millis(FIELD_AFTER_CLICK_MS)).await;
-            let answer = native::ask(&app, id, |v| input_script(&Input::Field, v.zoom)).await?;
-            return Ok(answer.and_then(|(json, url)| parse_field(&json, &origin_of(&url)?)));
+            let (_, x, y) = steps[0];
+            let picker = native::ask(&app, id.clone(), move |v| picker_script(x, y, v.zoom)).await?;
+            if !opens_picker(picker.as_ref().map(|(json, _)| json.as_str())) {
+                let mid = id.clone();
+                native::on_main(&app, move || native::mouse(&mid, &steps)).await??;
+                tokio::time::sleep(std::time::Duration::from_millis(FIELD_AFTER_CLICK_MS)).await;
+                let answer = native::ask(&app, id, |v| input_script(&Input::Field, v.zoom)).await?;
+                return Ok(answer.and_then(|(json, url)| parse_field(&json, &origin_of(&url)?)));
+            }
         }
         let wants_field = matches!(input, Input::Tap { .. } | Input::Field);
         let answer = native::ask(&app, id, move |v| input_script(&input, v.zoom)).await?;
@@ -1072,6 +1118,47 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_never_ended_lets_go_before_the_next_and_on_an_end_out_of_range() {
+        use DragStep::{Mouse, Wheel};
+        // A held button whose end was lost is released where the finger last was.
+        let mut drag = None;
+        drag_begin(&mut drag, 50.0, 60.0);
+        drag_mode(&mut drag, (50.0, 60.0), DragMode::Mouse);
+        drag_step(&mut drag, DragPhase::Move, 70.0, 80.0);
+        assert_eq!(drag_step(&mut drag, DragPhase::Start, 5.0, 5.0), vec![Mouse(3, 70.0, 80.0)]);
+        assert_eq!(drag.map(|d| (d.at, d.mode)), Some(((5.0, 5.0), None)));
+        // An end with a point out of range still releases, at the last good point.
+        drag_mode(&mut drag, (5.0, 5.0), DragMode::Mouse);
+        drag_step(&mut drag, DragPhase::Move, 9.0, 9.0);
+        assert_eq!(drag_step(&mut drag, DragPhase::End, f64::NAN, 0.0), vec![Mouse(3, 9.0, 9.0)]);
+        assert_eq!(drag, None);
+        // A scroll that began ends; one that never moved, or never heard from the page, has nothing to end.
+        drag_begin(&mut drag, 1.0, 2.0);
+        drag_mode(&mut drag, (1.0, 2.0), DragMode::Scroll);
+        drag_step(&mut drag, DragPhase::Move, 1.0, 8.0);
+        assert_eq!(drag_release(&mut drag), vec![Wheel(1.0, 2.0, 0.0, 0.0, 4)]);
+        drag_begin(&mut drag, 1.0, 2.0);
+        assert_eq!(drag_release(&mut drag), vec![]);
+        assert_eq!(drag_release(&mut drag), vec![]);
+        // A move out of range moves nothing and keeps the drag.
+        drag_begin(&mut drag, 1.0, 2.0);
+        drag_mode(&mut drag, (1.0, 2.0), DragMode::Mouse);
+        assert_eq!(drag_step(&mut drag, DragPhase::Move, 1e9, 0.0), vec![]);
+        assert!(drag.is_some());
+    }
+
+    #[test]
+    fn a_tap_that_would_open_a_system_picker_stays_in_the_script() {
+        assert!(picker_script(3.0, 4.0, 1.5).unwrap().contains("\"kind\":\"picker\""));
+        assert_eq!(picker_script(f64::NAN, 4.0, 1.0), None);
+        assert!(opens_picker(Some("true")));
+        // Anything but a plain true is a real click: false, no answer, or whatever else a page says.
+        for answer in [Some("false"), Some("null"), Some("\"true\""), Some("1"), Some(""), None] {
+            assert!(!opens_picker(answer), "{answer:?}");
+        }
+    }
+
+    #[test]
     fn the_page_says_how_a_drag_plays_and_a_mouse_drag_is_the_fallback() {
         assert_eq!(drag_mode_of(Some("\"scroll\"")), DragMode::Scroll);
         assert_eq!(drag_mode_of(Some("\"drag\"")), DragMode::Mouse);
@@ -1085,6 +1172,9 @@ mod tests {
     fn a_sign_in_window_is_named_for_its_host() {
         assert_eq!(sign_in_title("https://grafana.lan:3000/d/x?kiosk"), "Sign in to grafana.lan");
         assert_eq!(sign_in_title("https://10.0.0.5/"), "Sign in to 10.0.0.5");
+        // As the page moves on, the title names where it is now.
+        assert_eq!(sign_in_title("https://login.example.com/oauth?next=https://grafana.lan/"), "Sign in to login.example.com");
+        assert_eq!(sign_in_title("about:blank"), "Sign in to about:blank");
     }
 
     #[test]
