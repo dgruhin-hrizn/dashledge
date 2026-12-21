@@ -18,6 +18,14 @@ fn parse_line(line: &str) -> Option<Shortcut> {
     })
 }
 
+/// The identifier as `shortcuts` lists it. Its lookup is case-sensitive, and
+/// `Uuid` prints lowercase, which it answers with "Couldn’t find shortcut."
+fn cli_id(id: Uuid) -> String {
+    id.hyphenated()
+        .encode_upper(&mut Uuid::encode_buffer())
+        .to_owned()
+}
+
 fn execute(args: &[&str], capture: bool) -> Result<Vec<u8>, String> {
     let result = Command::new("/usr/bin/shortcuts")
         .args(args)
@@ -65,7 +73,7 @@ pub async fn mac_shortcut_run(id: Uuid) -> Result<(), String> {
         if !RUNNING.lock().unwrap().insert(id) {
             return Err("This shortcut is already running.".into());
         }
-        let result = execute(&["run", &id.to_string()], false);
+        let result = execute(&["run", &cli_id(id)], false);
         RUNNING.lock().unwrap().remove(&id);
         result.map(|_| ())
     })
@@ -82,5 +90,17 @@ mod tests {
             parse_line("Lights (Office) 🌙 (153016DD-71EE-45CC-B412-49E336D8D98F)").unwrap();
         assert_eq!(shortcut.name, "Lights (Office) 🌙");
         assert!(parse_line("Lights (Office)").is_none());
+    }
+
+    #[test]
+    fn a_shortcut_runs_by_its_identifier_as_listed() {
+        let listed = "153016DD-71EE-45CC-B412-49E336D8D98F";
+        // Saved pins hold the lowercase form the listing was serialized to.
+        for saved in [listed.to_owned(), listed.to_lowercase()] {
+            let id: Uuid = serde_json::from_value(saved.into()).unwrap();
+            assert_eq!(cli_id(id), listed);
+        }
+        let shortcut = parse_line(&format!("Lights ({listed})")).unwrap();
+        assert_eq!(cli_id(shortcut.id), listed);
     }
 }
