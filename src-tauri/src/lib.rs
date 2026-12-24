@@ -515,20 +515,79 @@ fn touch_status() -> touch::TouchStatus {
 async fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
     show_settings(app)
 }
-pub(crate) fn show_settings(app: tauri::AppHandle) -> Result<(), String> {
-    let win = match app.get_webview_window("settings") {
-        Some(win) => win,
-        None => WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
-            .on_web_resource_request(widget_host::serve)
-            .title("Dashledge Settings")
-            .inner_size(1377., 837.)
-            .prevent_overflow()
-            .build()
-            .map_err(|e| e.to_string())?,
+/// The Edge's bounds while the dashboard is pinned over it, hiding ordinary windows there.
+#[cfg(target_os = "macos")]
+fn covered_edge(app: &tauri::AppHandle) -> Option<touch::Rect> {
+    let shown = app.get_webview_window("main")?.is_visible().unwrap_or(false);
+    touch::edge_rect().filter(|_| shown)
+}
+/// Every display as `[x, y, w, h]` in screen points, like `touch::edge_rect`, main display first.
+#[cfg(target_os = "macos")]
+fn displays(app: &tauri::AppHandle) -> Vec<[f64; 4]> {
+    let main = app.primary_monitor().ok().flatten();
+    main.into_iter()
+        .chain(app.available_monitors().unwrap_or_default())
+        .map(|m| {
+            let (at, size) = (m.position().to_logical::<f64>(m.scale_factor()), m.size().to_logical::<f64>(m.scale_factor()));
+            [at.x, at.y, size.width, size.height]
+        })
+        .collect()
+}
+/// Moves Settings off the Edge when the dashboard there hides it.
+#[cfg(target_os = "macos")]
+fn uncover_settings(app: &tauri::AppHandle, win: &WebviewWindow) -> Result<(), String> {
+    let Some(edge) = covered_edge(app) else {
+        return Ok(());
     };
-    if win.is_minimized().map_err(|e| e.to_string())? {
-        win.unminimize().map_err(|e| e.to_string())?;
+    let scale = win.scale_factor().map_err(|e| e.to_string())?;
+    let at = win.outer_position().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
+    let size = win.outer_size().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
+    if !holds(edge, at.x + size.width / 2., at.y + size.height / 2.) {
+        return Ok(());
     }
+    if let Some((x, y)) = beside_edge((size.width, size.height), edge, &displays(app)) {
+        win.set_position(tauri::LogicalPosition::new(x, y)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn holds(r: touch::Rect, x: f64, y: f64) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+/// Where a window of `size` goes to sit centred on the first display that isn't the Edge.
+/// None when the Edge is the only display.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn beside_edge(size: (f64, f64), edge: touch::Rect, displays: &[[f64; 4]]) -> Option<(f64, f64)> {
+    let [x, y, w, h] = *displays.iter().find(|[x, y, w, h]| !holds(edge, x + w / 2., y + h / 2.))?;
+    Some((x + (w - size.0).max(0.) / 2., y + (h - size.1).max(0.) / 2.))
+}
+pub(crate) fn show_settings(app: tauri::AppHandle) -> Result<(), String> {
+    const SIZE: (f64, f64) = (1377., 837.);
+    let win = match app.get_webview_window("settings") {
+        Some(win) => {
+            if win.is_minimized().map_err(|e| e.to_string())? {
+                win.unminimize().map_err(|e| e.to_string())?;
+            }
+            #[cfg(target_os = "macos")]
+            uncover_settings(&app, &win)?;
+            win
+        }
+        None => {
+            let builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
+                .on_web_resource_request(widget_host::serve)
+                .title("Dashledge Settings")
+                .inner_size(SIZE.0, SIZE.1)
+                .prevent_overflow();
+            // Without a position, macOS opens it on the display that has the keyboard focus,
+            // which is the Edge after a tap there.
+            #[cfg(target_os = "macos")]
+            let builder = match covered_edge(&app).and_then(|edge| beside_edge(SIZE, edge, &displays(&app))) {
+                Some((x, y)) => builder.position(x, y),
+                None => builder,
+            };
+            builder.build().map_err(|e| e.to_string())?
+        }
+    };
     win.show().map_err(|e| e.to_string())?;
     win.set_focus().map_err(|e| e.to_string())
 }
@@ -769,7 +828,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod system_pane_tests {
-    use super::{covers, system_pane_url};
+    use super::{beside_edge, covers, holds, system_pane_url, touch};
 
     #[test]
     fn the_window_is_on_the_edge_only_when_shown_full_screen_there() {
@@ -778,6 +837,19 @@ mod system_pane_tests {
         assert!(!covers(true, false, Some((2560, 0)), (2560, 0)), "knocked out of full screen");
         assert!(!covers(false, true, Some((2560, 0)), (2560, 0)), "hidden or minimized");
         assert!(!covers(true, true, None, (2560, 0)), "no display reported");
+    }
+
+    #[test]
+    fn settings_opens_beside_the_edge_never_behind_the_dashboard() {
+        let edge = touch::Rect { x: 3440., y: 720., w: 2560., h: 720., rotation: 0 };
+        let (main, strip) = ([0., 0., 3440., 1440.], [3440., 720., 2560., 720.]);
+        assert_eq!(beside_edge((1377., 837.), edge, &[main, strip]), Some((1031.5, 301.5)));
+        assert_eq!(beside_edge((1377., 837.), edge, &[strip, main]), Some((1031.5, 301.5)), "the Edge is the main display");
+        assert_eq!(beside_edge((1377., 837.), edge, &[[-1280., 0., 1280., 800.]]), Some((-1280., 0.)), "larger than the display");
+        assert_eq!(beside_edge((1377., 837.), edge, &[strip]), None, "no other display");
+        assert!(holds(edge, 4719.5, 1080.));
+        assert!(!holds(edge, 1720., 720.));
+        assert!(!holds(edge, 6000., 1080.), "the far side is the next display's");
     }
 
     #[test]
