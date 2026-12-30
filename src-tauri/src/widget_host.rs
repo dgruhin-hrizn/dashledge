@@ -390,7 +390,8 @@ fn view_file(root: &Path, path: &str, ui: bool) -> Option<(Vec<u8>, &'static str
         "json" => "application/json",
         "html" => "text/html; charset=utf-8",
         "css" => "text/css",
-        "js" => "text/javascript",
+        // rules-allow: per-kind-case a file extension, not a widget kind
+        "js" | "mjs" => "text/javascript",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "svg" => "image/svg+xml",
@@ -458,6 +459,9 @@ pub fn serve(req: Request<Vec<u8>>, res: &mut Response<Cow<'static, [u8]>>) {
         .and_then(|(id, path)| resource(id, path));
     let builder = Response::builder().header("Cache-Control","no-store")
         .header("X-Content-Type-Options","nosniff")
+        // A frame's opaque origin is `null`, and module scripts and fonts are loaded with
+        // CORS. A view has no `fetch` (`connect-src 'none'`), so this lets it read nothing new.
+        .header("Access-Control-Allow-Origin","null")
         .header("Content-Security-Policy", view_csp());
     *res = if let Some((data, mime)) = asset {
         builder
@@ -481,10 +485,11 @@ pub(crate) const APP_ORIGIN: &str = "http://tauri.localhost";
 ///
 /// `media-src` adds `blob:` so a view can play its own `MediaSource` from an object URL
 /// where the engine refuses one as `srcObject` (Chromium, so WebView2 on Windows). The URL
-/// only names bytes the view already holds; `connect-src` stays closed.
+/// only names bytes the view already holds; `connect-src` stays closed. `font-src` takes
+/// `data:` for the same reason: a font written into the view's own stylesheet.
 fn view_csp() -> String {
     let o = APP_ORIGIN;
-    format!("default-src {o}; script-src {o}; style-src {o} 'unsafe-inline'; img-src {o} data: blob:; media-src {o} blob:; font-src {o}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+    format!("default-src {o}; script-src {o}; style-src {o} 'unsafe-inline'; img-src {o} data: blob:; media-src {o} blob:; font-src {o} data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
 }
 
 #[cfg(test)]
@@ -500,7 +505,7 @@ mod tests {
             assert!(csp.contains(closed), "{closed}");
         }
         #[cfg(target_os = "macos")]
-        assert_eq!(csp, "default-src tauri://localhost; script-src tauri://localhost; style-src tauri://localhost 'unsafe-inline'; img-src tauri://localhost data: blob:; media-src tauri://localhost blob:; font-src tauri://localhost; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+        assert_eq!(csp, "default-src tauri://localhost; script-src tauri://localhost; style-src tauri://localhost 'unsafe-inline'; img-src tauri://localhost data: blob:; media-src tauri://localhost blob:; font-src tauri://localhost data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
     }
 
     #[test]

@@ -133,6 +133,20 @@ export function permissionSummary(manifest, previous = null) {
     const isNew = added ? addedOf('permission').includes(permission) : previous && !(previous.permissions || []).includes(permission);
     push(line, isNew);
   }
+  if (manifest.icue) {
+    const {network = [], files = [], plugins = [], gaps = []} = manifest.icue, fresh = addedOf('host'), here = o => /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(o);
+    const name = o => o.replace(/^https:\/\//, '').replace(/^http:\/\/(?=localhost|127|\[)/, '');
+    push('Made for iCUE. Runs in the same sandbox as every widget, with no access to your files, other widgets or saved connections beyond this list.', false);
+    const web = network.filter(o => !here(o)), local = network.filter(here);
+    if (web.length) push('Connects to: ' + web.map(name).join(', ') + '.', web.some(o => fresh.includes(o)));
+    if (local.length) push('Connects to programs on ' + thisComputerLower + ': ' + local.map(name).join(', ') + '.', local.some(o => fresh.includes(o)));
+    push('If it wants to reach any other site, it’s blocked until you allow it on its page here.', false);
+    if (files.length) push('Reads, never changes: ' + files.map(f => f.path + (f.folder ? ' (the whole folder)' : '')).join(', ') + '.', addedOf('file').length);
+    const can = {sensors: 'Reads ' + thisComputerLower + '’s temperatures, loads and fan speeds.', media: 'Shows what’s playing and can play, pause and skip when you tap.', links: 'Opens web pages in your browser when you tap.'};
+    for (const plugin of plugins) if (can[plugin]) push(can[plugin], addedOf('icuePlugin').includes(plugin));
+    if (manifest.settings?.some(s => s.type === 'secret')) push('Asks for a key or password. Dashledge keeps it and sends it only to the sites you allow. The widget sees it only if you turn that on beside the key.', false);
+    for (const gap of gaps) lines.push('Won’t work here: ' + gap);
+  }
   const links = manifest.links || [];
   if (permissions.includes('links') && links.length) {
     const newLinks = addedOf('link');

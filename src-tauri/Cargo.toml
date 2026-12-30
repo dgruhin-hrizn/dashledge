@@ -77,11 +77,11 @@ rfd = { version = "0.15.4", default-features = false, features = ["gtk3"] }
 secret-service = { version = "6", features = ["crypto-rust"] }
 # Full screen on a named monitor, for the Edge window; Tauri's own picks the current one.
 gtk = "0.18"
-# gtk-layer-shell, loaded at run time when it's installed: pinned widgets as layer
-# surfaces on Wayland (desktop_layer.rs).
-libloading = "0.8"
-
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+# gtk-layer-shell on Linux, loaded at run time when it's installed: pinned widgets as layer
+# surfaces on Wayland (desktop_layer.rs). NVIDIA's driver library on Windows and Linux, for
+# imported iCUE widgets' sensors (icue_sensors.rs).
+libloading = "0.8"
 # Bonjour where macOS's DNS-SD isn't: multicast DNS spoken directly, with no system daemon.
 mdns-sd = { version = "0.22", default-features = false }
 # Plays the natural voice's WAV files at Dashledge's own volume (speech_player.rs), as
@@ -97,7 +97,8 @@ rodio = { version = "0.23", default-features = false, features = ["playback"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Input", "Win32_UI_Input_Pointer", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_Security", "Win32_Security_Credentials", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 # The HWND Tauri's `owner_raw` takes, for the window that owns every desktop pin: the
 # same windows crate Tauri itself uses.
-windows = { version = "0.61", features = ["Win32_Foundation"] }
+# It also reads and controls what's playing, for imported iCUE widgets (icue_media.rs).
+windows = { version = "0.61", features = ["Win32_Foundation", "Foundation", "Media_Control", "Storage_Streams"] }
 # WebView2's settings, for the one switch Tauri doesn't pass through: browser shortcuts
 # (`no_browser_keys` in lib.rs). The same webview2-com Tauri and wry use.
 webview2-com = "0.38"

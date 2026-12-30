@@ -380,12 +380,23 @@ fn raw_body<'a>(request: &'a tauri::ipc::Request<'_>) -> Result<&'a [u8], String
     }
 }
 
+/// A package's ZIP as it is, or an iCUE widget converted into one (`icue.rs`).
+async fn as_package(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if !dashledge_package_core::icue::is_icue(&bytes) {
+        return Ok(bytes);
+    }
+    let files = crate::icue::build(dashledge_package_core::icue::read(&bytes)?).await?;
+    dashledge_package_core::archive::pack(&files)
+}
+
 /// Read a package ZIP without installing it. API version 1 packages return their
-/// legacy manifest; version 2 packages return the checked manifest for the install sheet.
+/// legacy manifest; version 2 packages, and iCUE widgets once converted, return the checked
+/// manifest for the install sheet.
 #[tauri::command]
-pub fn inspect_widget_package(window: tauri::WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+pub async fn inspect_widget_package(window: tauri::WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<Value, String> {
     settings_only(&window)?;
-    let bytes = raw_body(&request)?;
+    let converted = as_package(raw_body(&request)?.to_vec()).await?;
+    let bytes = converted.as_slice();
     let (raw, files) = extract(bytes)?;
     if raw.get("apiVersion").and_then(Value::as_u64) != Some(package_manifest::API_VERSION) {
         return crate::widget_package::unpack(bytes.to_vec());
@@ -413,13 +424,14 @@ pub fn sheet_info(manifest: Manifest, files: &Files, installed: impl Fn(&str) ->
 }
 
 #[tauri::command]
-pub fn install_widget_package(
+pub async fn install_widget_package(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<PackageInfo, String> {
     settings_only(&window)?;
-    let info = install_bytes(&installed_root(&app)?, raw_body(&request)?)?;
+    let bytes = as_package(raw_body(&request)?.to_vec()).await?;
+    let info = install_bytes(&installed_root(&app)?, &bytes)?;
     // A package installed from a file is no longer the Marketplace's version.
     crate::marketplace::forget(&app.path().app_local_data_dir().map_err(|e| e.to_string())?, &info.manifest.id)?;
     Ok(info)
@@ -606,6 +618,7 @@ pub fn remove_widget_package(window: tauri::WebviewWindow, app: tauri::AppHandle
     let _ = crate::vault::music_forget_all(&id);
     crate::package_playback::forget(&app, &id);
     crate::package_audio::forget(&app, &id);
+    crate::icue::forget(&id);
     crate::marketplace::forget(&app.path().app_local_data_dir().map_err(|e| e.to_string())?, &id)?;
     result
 }

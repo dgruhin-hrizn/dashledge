@@ -19,6 +19,9 @@ mod desktop_layer;
 mod desktop_pins;
 mod dock_lock;
 mod rundmd;
+mod icue;
+mod icue_media;
+mod icue_sensors;
 mod instruments;
 mod spotify_queue;
 mod oauth_callback;
@@ -607,6 +610,9 @@ pub fn run() {
             open_touch_setup,
             touch_status,
             instruments::read_metrics,
+            icue::icue_widgets, icue::icue_widget_package, icue::icue_access, icue::icue_allow, icue::icue_secret, icue::icue_secret_readable, icue::icue_key, icue::icue_fetch,
+            icue::icue_socket, icue::icue_socket_send, icue::icue_open_link, icue::icue_storage, icue::icue_storage_write, icue::icue_read,
+            icue::icue_sensors, icue::icue_media, icue::icue_media_control,
             instruments::spotify,
             instruments::spotify_spectrum,
             instruments::apple_music,

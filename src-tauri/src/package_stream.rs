@@ -127,7 +127,7 @@ fn fail(socket: i64, message: &str, status: Option<u16>) {
 /// Open an HTTP stream and relay its body until it ends, stalls or is closed.
 async fn relay(socket: i64, kind: String, target: Target, auth: Auth, url: Url) {
     let request = Request { url, method: "GET".into(), headers: vec![("Accept".into(), "video/*, audio/*, */*;q=0.1".into())],
-        body: None, timeout: Some(HTTP_LIFETIME), range: None };
+        body: None, timeout: Some(HTTP_LIFETIME), range: None, authorization: None };
     let mut reply = match tokio::time::timeout(HTTP_ANSWER, package_connector::open(&kind, Some(&target), &auth, request)).await {
         Err(_) => return fail(socket, "The server didn’t answer.", None),
         Ok(Err(error)) => return fail(socket, &error, None),
@@ -246,6 +246,28 @@ pub async fn package_stream_open(id: String, viewer: String, stream: String, par
         return Err(error);
     }
     Ok(socket)
+}
+
+/// Open a WebSocket an imported iCUE widget asked for (`icue.rs`, which checked the address).
+/// It counts against the same limits and closes with the same viewer as a declared stream.
+pub(crate) fn open_plain(id: &str, viewer: &str, url: Url, header: Option<(String, String)>, secrets: Vec<String>, channel: Channel<InvokeResponseBody>) -> Result<i64, String> {
+    let socket = package_connector::next_socket();
+    package_connector::begin_open(socket);
+    if let Err(error) = admit(socket, id, viewer, Transport::Websocket, channel) {
+        package_connector::end_open(socket);
+        return Err(error);
+    }
+    if let Err(error) = package_connector::open_plain_socket(socket, url, header, secrets) {
+        package_connector::end_open(socket);
+        STREAMS.lock().unwrap().remove(&socket);
+        return Err(error);
+    }
+    Ok(socket)
+}
+
+/// Whether this viewer opened this stream and it is still open.
+pub(crate) fn owns(id: &str, viewer: &str, stream: i64) -> Result<(), String> {
+    owned(id, viewer, stream).map(|_| ())
 }
 
 /// Send a text message on an open stream, such as go2rtc's codec handshake.

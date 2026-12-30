@@ -870,3 +870,8 @@ body.box-moving,body.box-moving * {cursor:grabbing!important}
 .wallpaper-dim-row {display:flex;align-items:center;gap:var(--space-m)}
 #wallpaper-dim {flex:1;accent-color:var(--lime)}
 .wallpaper-value {min-width:4ch;text-align:right;font-variant-numeric:tabular-nums;color:var(--sub);font-size:var(--text-caption)}
+
+/* An imported iCUE widget's sites, on its page. */
+.icue-sites {display:grid}
+.icue-sites .desk-label {min-width:0}
+.icue-sites .endpoint {overflow-wrap:anywhere}

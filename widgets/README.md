@@ -428,6 +428,20 @@ Packages are limited to 8 MiB, 4 MiB per file and 256 files. Allowed files are H
 
 **Share.** A ZIP is the whole distribution. Attach it to a GitHub release of your repository, together with its source. Tell users which server versions you tested, and how to find the API key or account the widget needs. A ZIP installed this way shows as **Unverified** in Widgets. To reach people through **Settings → Plugin Directory** instead, publish it there.
 
+## iCUE widgets
+
+Dashledge also takes `.icuewidget` files made for CORSAIR iCUE: **Widgets → Import from iCUE…**. It converts the file into a package at import, so you don't need to change it. It then runs in the same sandbox as a plugin, on Dashledge's own version of iCUE's globals and plugins.
+
+What helps an iCUE widget work well here:
+
+- **List every site in `permissions`.** Dashledge shows them before installing. A site it finds only at run time is blocked until the user allows it on the widget's page.
+- **Send keys, don't process them.** A text field whose name or label says it's a key, token or password goes to the vault. Your code gets a stand-in that Dashledge swaps for the key in the address, headers or body of a request to an allowed site. Code that hashes the key itself works only if the user lets the widget read it.
+- **Don't use `eval` or `new Function`.** Neither runs here.
+
+These have nothing behind them in Dashledge: Stream Deck keys, game frame rates, dials and keys on CORSAIR devices, the notification count, iframes, servers with a self-signed certificate, and the microphone, camera, screen and clipboard. Their plugins answer as iCUE does when there's nothing to report, and the install sheet says what's missing.
+
+For a widget made for Dashledge, build a plugin as this guide describes. An imported widget can't go in the Plugin Directory.
+
 ## Publish to the Plugin Directory
 
 The Plugin Directory lists plugins that passed the registry's checks and a maintainer's review. Its registry is [dashledge-plugins](https://github.com/dgruhin-hrizn/dashledge-plugins). The rules and the reviewers' checklist are in its [CONTRIBUTING.md](https://github.com/dgruhin-hrizn/dashledge-plugins/blob/main/CONTRIBUTING.md).

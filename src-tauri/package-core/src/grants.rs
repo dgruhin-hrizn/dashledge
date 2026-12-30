@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 
 /// One thing a package may do. `kind` is one of `connections`, `auth`, `connectionType`,
 /// `data`, `action`, `connector`, `host`, `command`, `collector`, `image`, `media`,
-/// `stream`, `snmp` (an OID subtree), `discover` (a Bonjour service and port), `link` or
-/// `permission`.
+/// `stream`, `snmp` (an OID subtree), `discover` (a Bonjour service and port), `link`,
+/// `file` and `icuePlugin` (an imported iCUE widget's) or `permission`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Grant {
     pub kind: String,
@@ -82,6 +82,17 @@ pub fn grants(manifest: &Manifest) -> BTreeSet<Grant> {
     }
     for link in &manifest.links {
         out.insert(grant("link", link.clone()));
+    }
+    if let Some(icue) = &manifest.icue {
+        for origin in &icue.network {
+            out.insert(grant("host", origin.clone()));
+        }
+        for file in &icue.files {
+            out.insert(grant("file", format!("{}{}", file.path, if file.folder { "/*" } else { "" })));
+        }
+        for plugin in &icue.plugins {
+            out.insert(grant("icuePlugin", json(plugin)));
+        }
     }
     for permission in &manifest.permissions {
         out.insert(grant("permission", json(permission)));

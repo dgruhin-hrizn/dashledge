@@ -370,6 +370,20 @@ Packages can also ask for Dashledge capabilities, listed at install:
 
 ### The Plugin Directory
 
+### Bring your iCUE widgets
+
+**Settings → Widgets → Import from iCUE…** installs widgets made for CORSAIR iCUE. If iCUE is on this computer, Dashledge lists the widgets you added there; otherwise choose an `.icuewidget` file. The widget keeps its settings screen, including its colors, pictures and sensors.
+
+An imported widget runs in the same sandbox as any other. The install sheet lists the sites, files and sensors it uses, and what won’t work. If it asks for another site later, Dashledge blocks it until you choose **Allow** on the widget’s page. Keys you enter go to the encrypted vault, and the widget gets a stand-in.
+
+Temperatures, fans and pumps depend on the computer:
+
+- **NVIDIA cards** report through their own driver on Windows and Linux.
+- **Windows** gives apps no CPU temperature or fan speeds. Run [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) with its remote web server on, and Dashledge reads them from it.
+- **The Mac and Linux** report what the system lists.
+
+Now-playing widgets work on Windows with any player, and on the Mac with Spotify and Apple Music. Stream Deck keys, game frame rates and CORSAIR device controls aren’t available.
+
 **Settings → Widgets → Plugin Directory** lists plugins that passed the registry’s checks and a maintainer’s review. Browse them on the web at [dashledge.com/marketplace](https://dashledge.com/marketplace). Updates that ask for nothing new install on their own; the rest wait for your approval. Packages installed from a file show as Unverified. To publish your own, see [Publish to the Plugin Directory](widgets/README.md#publish-to-the-plugin-directory).
 
 | Label | Who made it |

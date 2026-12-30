@@ -37,6 +37,8 @@ export function packageState(entry) {
     viewport: entry.native ? 'native' : 'reference',
     // General colors, or this placement's own when it overrides them.
     theme: {mode: 'dark', ...placementColors({colors: entry.colors}, prefs)},
+    // An imported iCUE widget's own name for this placement (`uniqueId`).
+    ...(granted(entry, 'icue') ? {placement: entry.placement} : {}),
     // The capabilities the manifest declares, and this placement's settings.
     permissions: [...(entry.permissions || [])],
     // A web view's address is the user's, and may carry a token: the view gets its host
@@ -440,9 +442,9 @@ async function reminders(entry, name, args) {
 // and `settings(saved)` sends the placement's changed settings to the live view.
 export function registerFrame(frame, {viewer, feed, kind = '', title = '', commands = [], touchCommands = [], actions = [], permissions = [],
   schema = [], saved = {}, source = '', openSettings = null, saveSettings = null, colors = null, displayName = '', host = '', serverField = '', native = false,
-  connectionType = '', connectorCommands = [], connectorTouchCommands = [], webview = null}) {
+  connectionType = '', connectorCommands = [], connectorTouchCommands = [], webview = null, placement = ''}) {
   const entry = {frame, viewer, feed, kind, title: clean(title, 64) || 'Widget', commands, touchCommands, actions, permissions, schema, source, connectionType,
-    connectorCommands, connectorTouchCommands,
+    connectorCommands, connectorTouchCommands, placement: clean(placement, 80),
     settings: settingValues(schema, saved), openSettings, saveSettings, colors, displayName, host, serverField, native,
     serverName: '', window: null, data: null, ready: false, metrics: false, keyboard: null, sheet: null, sheetTouch: null, focusSpent: false,
     linkTouch: null, linkFocusSpent: false, webviewAddress: typeof webview?.address === 'string' ? webview.address : '', webviewReload: 0,
@@ -501,28 +503,90 @@ const toBuffer = body => isArrayBuffer(body) ? body
 // {type: 'stream', stream, event, …}, binary frames by transfer. Events that arrive
 // before Rust returns the stream's ID wait, so the view sees them after its reply.
 async function openStream(entry, args) {
-  const Channel = (window.__TAURI__ || (window.parent !== window && window.parent.__TAURI__))?.core?.Channel;
-  if (!Channel) throw new Error('Open the dashboard in Dashledge');
   const params = {};
   for (const [key, value] of Object.entries(args?.params && typeof args.params === 'object' ? args.params : {}))
     if (['string', 'number'].includes(typeof value)) params[key] = String(value);
+  return relayStream(entry, 'stream', channel => invoke('package_stream_open', {id: entry.feed, viewer: entry.viewer, stream: String(args?.stream ?? ''), params,
+    ...connectionIndex(args?.connection), channel}));
+}
+// Open something that sends events on a channel, and pass each to the frame as `type`.
+async function relayStream(entry, type, open) {
+  const Channel = (window.__TAURI__ || (window.parent !== window && window.parent.__TAURI__))?.core?.Channel;
+  if (!Channel) throw new Error('Open the dashboard in Dashledge');
   let stream = null;
   const early = [];
   const forward = body => {
     const buffer = toBuffer(body);
-    if (buffer) return post(entry, {type: 'stream', stream, event: 'binary', data: buffer}, [buffer]);
+    if (buffer) return post(entry, {type, stream, event: 'binary', data: buffer}, [buffer]);
     if (!body || typeof body !== 'object') return;
     if (body.event === 'close') entry.streams.delete(stream);
-    post(entry, {type: 'stream', stream, event: String(body.event), text: body.text, message: body.message, code: body.code,
+    post(entry, {type, stream, event: String(body.event), text: body.text, message: body.message, code: body.code,
       status: body.status, contentType: body.contentType});
   };
   const channel = new Channel();
   channel.onmessage = body => (stream === null ? early.length < 256 && early.push(body) : forward(body));
-  stream = await invoke('package_stream_open', {id: entry.feed, viewer: entry.viewer, stream: String(args?.stream ?? ''), params,
-    ...connectionIndex(args?.connection), channel});
+  stream = await open(channel);
   entry.streams.add(stream);
   queueMicrotask(() => early.splice(0).forEach(forward));
   return stream;
+}
+
+// What an imported iCUE widget's runtime (`icue-runtime.js`) asks for. Rust checks each one
+// again: the site, the file, the plugin it declared. Controlling media and opening a page
+// reach outside the widget, so they need its frame on screen and a tap in it.
+async function icue(entry, name, args) {
+  const who = {id: entry.feed, viewer: entry.viewer};
+  const text = (value, limit) => String(value ?? '').slice(0, limit);
+  switch (name) {
+    case 'icue.fetch':
+      return invoke('icue_fetch', {...who, ask: {url: text(args.url, 16384), method: text(args.method, 16),
+        headers: (Array.isArray(args.headers) ? args.headers : []).slice(0, 41).map(h => [text(h?.[0], 256), text(h?.[1], 16384)]),
+        body: typeof args.body === 'string' ? args.body : null}});
+    case 'icue.asset': {
+      // One of the widget's own files, which its frame can't fetch: Rust serves only those.
+      const path = text(args.path, 200);
+      if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/.test(path)) throw new Error('Not a file of this widget');
+      const reply = await fetch('/widget-view/' + encodeURIComponent(entry.feed) + '/' + path);
+      if (!reply.ok) throw new Error('Not a file of this widget');
+      return reply.arrayBuffer();
+    }
+    case 'icue.socket':
+      return relayStream(entry, 'icue-socket', channel => invoke('icue_socket', {...who, url: text(args.url, 16384),
+        protocols: (Array.isArray(args.protocols) ? args.protocols : []).slice(0, 9).map(p => text(p, 300)), channel}));
+    case 'icue.send': case 'icue.close':
+      if (!entry.streams.has(args.stream)) throw new Error('That socket is closed');
+      if (name === 'icue.close') {
+        entry.streams.delete(args.stream);
+        return invoke('package_stream_close', {...who, stream: args.stream});
+      }
+      return invoke('icue_socket_send', {...who, stream: args.stream, text: typeof args.text === 'string' ? args.text : null, binary: typeof args.binary === 'string' ? args.binary : null});
+    case 'icue.storage': return invoke('icue_storage', who);
+    case 'icue.write': {
+      const changes = {};
+      for (const [key, value] of Object.entries(args.changes && typeof args.changes === 'object' ? args.changes : {})) changes[key] = typeof value === 'string' ? value : null;
+      return invoke('icue_storage_write', {...who, changes, clear: args.clear === true});
+    }
+    case 'icue.key': return invoke('icue_key', {...who, name: text(args.name, 64)});
+    case 'icue.sensors': return invoke('icue_sensors', who);
+    case 'icue.media': return invoke('icue_media', who);
+    case 'icue.read': return invoke('icue_read', {...who, path: text(args.path, 1024)});
+    case 'icue.control': {
+      const refusal = touchCommandRefusal(entry);
+      if (refusal) throw new Error(refusal);
+      if (!['playPause', 'next', 'previous'].includes(args.action)) throw new Error('Unknown media control');
+      return invoke('icue_media_control', {...who, action: args.action});
+    }
+    case 'icue.link': {
+      const refusal = linkRefusal(entry);
+      if (refusal) throw new Error(refusal);
+      const url = text(args.url, 2049);
+      if (!/^https?:\/\//i.test(url) || url.length > 2048) throw new Error('Only web pages can be opened');
+      entry.linkTouch = entry.frame.__lastTouch;
+      entry.linkFocusSpent = focused(entry);
+      return invoke('icue_open_link', {...who, url});
+    }
+  }
+  throw new Error('Unknown widget command');
 }
 
 export async function handleMessage(entry, message) {
@@ -673,6 +737,9 @@ export async function handleMessage(entry, message) {
         // webview: the page the placement's address setting names, laid over the frame.
         if (message.name.startsWith('webview.') && granted(entry, 'webview') && entry.webviewAddress)
           return reply(await webview(entry, message.name, message.args && typeof message.args === 'object' ? message.args : {}));
+        // An imported iCUE widget's runtime.
+        if (message.name.startsWith('icue.') && granted(entry, 'icue'))
+          return reply(await icue(entry, message.name, message.args && typeof message.args === 'object' ? message.args : {}) ?? null);
         // links: a page the manifest's `links` allow, in the user's browser.
         if (message.name === 'link.open' && granted(entry, 'links')) return reply(await openLink(entry, message.args));
         if (message.name === 'music.link' && granted(entry, 'music.services')) return reply(await musicLink(entry, message.args));
