@@ -89,6 +89,10 @@ pub struct Manifest {
     /// typed in the named text setting; the view never picks or reads the page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webview: Option<Webview>,
+    /// What an imported iCUE widget may reach, written by the importer (`icue.rs`). Only
+    /// `plugin.icue.` packages have it, together with the `icue` permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icue: Option<Icue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<Connector>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,6 +220,119 @@ pub enum Permission {
     /// the address or reads the page, and the page never reaches Dashledge.
     #[serde(rename = "webview")]
     Webview,
+    /// Run an imported iCUE widget: the iCUE runtime in the frame, and requests, storage,
+    /// sensors, media controls and files, each limited to what `icue` lists and the user
+    /// approved. The importer writes it; other packages can't declare it.
+    #[serde(rename = "icue")]
+    Icue,
+}
+
+/// The ID prefix of imported iCUE widgets. The Plugin Directory never lists one.
+pub const ICUE_PREFIX: &str = "plugin.icue.";
+/// The most settings an imported iCUE widget may have; other packages have 16.
+pub const MAX_ICUE_SETTINGS: usize = 64;
+
+/// What an imported iCUE widget may use. Installing it approves the list; a site that isn't
+/// on it is asked about in Settings when the widget first wants it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Icue {
+    /// The widget's own ID in iCUE.
+    pub source: String,
+    /// Origins its code names, such as `https://api.open-meteo.com`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network: Vec<String>,
+    /// Files and folders it may read, as iCUE writes them: `<Documents>/notes.txt`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<IcuePath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<IcuePlugin>,
+    /// What won't work here, in plain words, for the install sheet and the widget's page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IcuePath {
+    pub path: String,
+    /// Everything inside it, not one file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+}
+
+/// The iCUE plugins Dashledge answers for.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum IcuePlugin {
+    Sensors,
+    Media,
+    Links,
+    Files,
+}
+
+/// The folders an iCUE path may start in.
+pub const ICUE_MACROS: [&str; 10] = ["Home", "Desktop", "Documents", "Downloads", "Music", "Pictures", "Movies", "Temp", "AppData", "Runtime"];
+
+/// An iCUE file permission's path: `<Macro>/…`, or absolute. No `..`, and never a whole
+/// home folder, application-data folder or disk, which would hold keys and passwords.
+pub fn icue_path(path: &str) -> Result<(), String> {
+    let invalid = || format!("iCUE path “{path}” must be a file or folder inside a known folder.");
+    let plain = path.replace('\\', "/");
+    if plain.len() > 400 || plain.chars().any(char::is_control) || plain.split('/').any(|p| p == ".." || p == ".") {
+        return Err(invalid());
+    }
+    let inside = |rest: &str| rest.trim_matches('/').chars().any(|c| c != '/');
+    let ok = if let Some(rest) = plain.strip_prefix('<') {
+        let (name, rest) = rest.split_once('>').ok_or_else(invalid)?;
+        let open = !matches!(name, "Home" | "AppData" | "Runtime");
+        ICUE_MACROS.contains(&name) && (rest.is_empty() || rest.starts_with('/')) && (inside(rest) || open)
+    } else {
+        let rest = plain.strip_prefix('/').or_else(|| {
+            let b = plain.as_bytes();
+            (b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/').then(|| &plain[3..])
+        }).ok_or_else(invalid)?;
+        // `/Users/name/x` and `C:/Users/name/x`, not `/`, `/Users` or a home folder.
+        rest.split('/').filter(|p| !p.is_empty()).count() >= 3
+    };
+    if ok { Ok(()) } else { Err(invalid()) }
+}
+
+fn check_icue(manifest: &mut Manifest, granted: &HashSet<Permission>) -> Result<(), String> {
+    let ours = manifest.id.starts_with(ICUE_PREFIX);
+    if granted.contains(&Permission::Icue) != manifest.icue.is_some() || manifest.icue.is_some() != ours {
+        return fail("Only an imported iCUE widget uses plugin.icue. IDs, the icue permission and icue.");
+    }
+    let Some(icue) = &mut manifest.icue else { return Ok(()) };
+    if manifest.sources.is_some() || manifest.connector.is_some() || manifest.collector.is_some() || manifest.discover.is_some() {
+        return fail("An imported iCUE widget has no connection, connector or collector of its own.");
+    }
+    if granted.iter().any(|p| !matches!(p, Permission::Icue | Permission::Settings | Permission::SettingsChoices | Permission::Keyboard)) {
+        return fail("An imported iCUE widget uses only the icue, settings and keyboard permissions.");
+    }
+    text(&icue.source, "iCUE widget ID", 200)?;
+    if icue.network.len() > MAX_CONNECTOR_HOSTS || icue.files.len() > 16 || icue.gaps.len() > 32 {
+        return fail("The iCUE widget asks for too many sites, files or features.");
+    }
+    icue.network = icue.network.iter().map(|h| icue_origin(h)).collect::<Result<_, _>>()?;
+    unique_text(&icue.network, "Site")?;
+    for file in &icue.files {
+        icue_path(&file.path)?;
+    }
+    for gap in &icue.gaps {
+        text(gap, "Gap", 200)?;
+    }
+    Ok(())
+}
+
+/// An origin an imported iCUE widget may reach: any http or https one but the app's own.
+pub fn icue_origin(origin: &str) -> Result<String, String> {
+    let origin = host_origin(origin)?;
+    let host = url::Url::parse(&origin).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+    if app_host(&host) {
+        return fail("That address can’t be reached.");
+    }
+    Ok(origin)
 }
 
 /// Which of a package's settings holds the page its web view shows (`webview` permission).
@@ -396,6 +513,14 @@ pub enum SettingKind {
     /// Named, ordered groups of the options a view offers (always `dynamic`). The value
     /// is a list of `{"name", "items"}`, each `items` a list of offered values in order.
     Groups,
+    /// A colour, as `#rrggbb`.
+    Color,
+    /// A picture the user picks. The value is the ID Dashledge stored it under, or "" for
+    /// none; the view shows it from `/page-wallpaper/<id>`.
+    Image,
+    /// A key or password an imported iCUE widget asks for. The value is only a stand-in:
+    /// the secret is in the vault, and Rust puts it into requests to approved sites.
+    Secret,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -1770,8 +1895,13 @@ pub fn validate(raw: &Value, origin: Origin) -> Result<Manifest, String> {
     if granted.contains(&Permission::SettingsChoices) != manifest.settings.iter().any(|s| s.dynamic) {
         return fail("Declare the settings.choices permission together with at least one dynamic setting.");
     }
-    if manifest.settings.len() > 16 {
-        return fail("Declare at most 16 settings.");
+    check_icue(&mut manifest, &granted)?;
+    let most = if manifest.icue.is_some() { MAX_ICUE_SETTINGS } else { 16 };
+    if manifest.settings.len() > most {
+        return fail(format!("Declare at most {most} settings."));
+    }
+    if manifest.icue.is_none() && manifest.settings.iter().any(|s| s.kind == SettingKind::Secret) {
+        return fail("Only an imported iCUE widget has secret settings. A plugin's key belongs to its connection.");
     }
     unique(manifest.settings.iter().map(|s| s.id.as_str()), "Setting ID")?;
     for index in 0..manifest.settings.len() {
@@ -1803,6 +1933,11 @@ pub fn validate(raw: &Value, origin: Origin) -> Result<Manifest, String> {
         }
     }
     Ok(manifest)
+}
+
+/// `#rrggbb`, in either case.
+pub fn color(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Check one setting against its type and fill in its default.
@@ -1858,6 +1993,17 @@ fn normalize_setting(setting: &mut Setting) -> Result<(), String> {
             let fallback = setting.min.unwrap_or(0.0).max(f64::MIN).min(setting.max.unwrap_or(f64::MAX));
             let value = setting.default.get_or_insert(serde_json::json!(fallback)).as_f64();
             if !value.is_some_and(|v| setting.min.is_none_or(|m| v >= m) && setting.max.is_none_or(|m| v <= m)) {
+                return wrong();
+            }
+        }
+        SettingKind::Color => {
+            if !setting.default.get_or_insert(Value::String("#ffffff".into())).as_str().is_some_and(color) {
+                return wrong();
+            }
+        }
+        // Chosen by the user on this computer, so a package can't name one.
+        SettingKind::Image | SettingKind::Secret => {
+            if setting.default.get_or_insert(Value::String(String::new())) != "" {
                 return wrong();
             }
         }

@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod catalog;
 pub mod grants;
+pub mod icue;
 pub mod manifest;
 pub mod setup;
 pub mod snmp;

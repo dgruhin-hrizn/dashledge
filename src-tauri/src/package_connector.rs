@@ -377,6 +377,27 @@ pub(crate) fn end_open(socket: i64) {
     OPENING.lock().unwrap().remove(&socket);
 }
 
+/// Open a WebSocket to an address with no connection behind it, for an imported iCUE widget.
+/// Its frames are masked of `secrets`, the ones Rust put into the address.
+pub(crate) fn open_plain_socket(socket: i64, url: Url, header: Option<(String, String)>, secrets: Vec<String>) -> Result<(), String> {
+    let masked = secrets.clone();
+    let setup = crate::websocket::Setup {
+        url, header, ca: None, secrets,
+        scrub: Box::new(move |text| {
+            let mut masker = Masker::new(masked.iter().map(String::as_str));
+            let mut out = masker.push(text.as_bytes());
+            out.extend(masker.finish());
+            String::from_utf8_lossy(&out).into_owned()
+        }),
+    };
+    let mut opening = OPENING.lock().unwrap();
+    if opening.remove(&socket) != Some(false) {
+        return Err(CLOSED_BEFORE_OPEN.into());
+    }
+    crate::websocket::open(STREAM_HANDLE, socket, setup, socket_event);
+    Ok(())
+}
+
 /// The socket handle view streams use; connector runtimes start at 1.
 pub(crate) const STREAM_HANDLE: usize = 0;
 
@@ -424,6 +445,10 @@ pub(crate) struct Request {
     /// that, and hands on only the bytes asked for. Range headers a package sets are still
     /// dropped when a credential goes with the request.
     pub range: Option<(u64, u64)>,
+    /// An imported iCUE widget's own `Authorization` header (`icue.rs`). Such a widget has no
+    /// connection, so there is no credential of Dashledge's here to replace; a request that
+    /// carries one ignores this.
+    pub authorization: Option<String>,
 }
 
 /// A response as packages may see it: `set-cookie` and `www-authenticate` removed and
@@ -609,6 +634,8 @@ async fn dispatch(client: &reqwest::Client, credential: Option<Credential>, auth
     }
     if let Some((name, value)) = header {
         builder = builder.header(name, value);
+    } else if let Some(value) = request.authorization.as_ref().filter(|_| credential.is_none()) {
+        builder = builder.header("Authorization", value.as_str());
     }
     if let Some((start, end)) = request.range {
         builder = builder.header("Range", format!("bytes={start}-{end}"));
@@ -694,7 +721,7 @@ pub(crate) async fn open_range(kind: &str, connection: Option<&Target>, auth: &A
     }
     let (from, to) = widen(start, end, size);
     let request = Request { url, method: "GET".into(), headers: vec![("Accept".into(), accept.into())], body: None, timeout: Some(timeout),
-        range: Some((from, to)) };
+        range: Some((from, to)), authorization: None };
     let mut reply = open(kind, connection, auth, request).await?;
     if (300..400).contains(&reply.status) {
         return Err("The server redirected the file; Dashledge doesn’t follow redirects.".into());
@@ -784,7 +811,7 @@ fn run_declarative(kind: String, manifest: Manifest, target: Target, auth: Auth,
                     continue;
                 }
                 due.insert(poll.id.clone(), Instant::now() + Duration::from_secs(poll.every.into()));
-                let request = Request { url: route_url(&target.base, &poll.path), method: "GET".into(), headers: vec![("Accept".into(), "application/json".into())], body: None, timeout: None, range: None };
+                let request = Request { url: route_url(&target.base, &poll.path), method: "GET".into(), headers: vec![("Accept".into(), "application/json".into())], body: None, timeout: None, range: None, authorization: None };
                 let result = tauri::async_runtime::block_on(send(&kind, Some(&target), &auth, request)).and_then(|r| {
                     let status = r["status"].as_u64().unwrap_or(0);
                     if !(200..300).contains(&status) {
@@ -1055,7 +1082,7 @@ fn host_op(rt: &Runtime, op: &str, args: Value) -> Result<Value, String> {
             tauri::async_runtime::spawn(async move {
                 let Ok(_running) = gate.acquire_owned().await else { return };
                 let (target, auth) = link.map_or((None, Auth::None), |l| (Some(l.target), l.auth));
-                let result = send(&kind, target.as_ref(), &auth, Request { url, method, headers, body, timeout, range: None }).await;
+                let result = send(&kind, target.as_ref(), &auth, Request { url, method, headers, body, timeout, range: None, authorization: None }).await;
                 let _ = tx.send(Event::Fetch { id, result });
             });
             Ok(Value::Null)
@@ -1803,7 +1830,7 @@ pub async fn package_action(id: String, viewer: String, action: String, args: Ma
         headers.push(("Content-Type".into(), "application/json".into()));
     }
     let auth = manifest.auth_for(connection.source_type.as_deref());
-    let response = send(&kind, Some(&target), &auth, Request { url: route_url(&target.base, &path), method: method.into(), headers, body, timeout: None, range: None }).await?;
+    let response = send(&kind, Some(&target), &auth, Request { url: route_url(&target.base, &path), method: method.into(), headers, body, timeout: None, range: None, authorization: None }).await?;
     let status = response["status"].as_u64().unwrap_or(0);
     if !(200..300).contains(&status) {
         return Err(format!("Server returned HTTP {status}"));
@@ -2101,7 +2128,7 @@ mod tests {
         let auth: Auth = serde_json::from_value(json!({"login": {"path": "api/v2/auth/login", "fields": {"username": "{user}", "password": "{key}"}, "session": "cookie"}})).unwrap();
         let secret = Secret { user: "admin".into(), key: "pw-secret".into() };
         let request = Request { url: base.join("api/v2/torrents/info").unwrap(), method: "GET".into(),
-            headers: vec![("Cookie".into(), "SID=forged".into())], body: None, timeout: None, range: None };
+            headers: vec![("Cookie".into(), "SID=forged".into())], body: None, timeout: None, range: None, authorization: None };
         crate::sessions::seed("plugin.retry-test", &base, Credential::Header("Cookie".into(), "SID=one-session".into()), crate::sessions::RENEW_AFTER);
         let result = tauri::async_runtime::block_on(to_connection("plugin.retry-test", &target, &auth, &crate::connections::plain_client(), &secret, request)).unwrap();
         assert_eq!(result.status, 200);
@@ -2139,7 +2166,7 @@ mod tests {
         let target = Target { base: base.clone(), account: base.clone() };
         let auth: Auth = serde_json::from_value(json!({"login": {"path": "login", "fields": {"password": "{key}"}, "session": "cookie"}})).unwrap();
         let secret = Secret { user: String::new(), key: "pw".into() };
-        let get = || Request { url: base.join("admin").unwrap(), method: "GET".into(), headers: vec![], body: None, timeout: None, range: None };
+        let get = || Request { url: base.join("admin").unwrap(), method: "GET".into(), headers: vec![], body: None, timeout: None, range: None, authorization: None };
         let client = crate::connections::plain_client();
         for _ in 0..2 {
             let result = tauri::async_runtime::block_on(to_connection("plugin.forbidden-test", &target, &auth, &client, &secret, get())).unwrap();
@@ -2178,7 +2205,7 @@ mod tests {
         let secret = Secret { user: String::new(), key: "sab-test-key".into() };
         let result = tauri::async_runtime::block_on(async {
             dispatch(&crate::connections::plain_client(), Credential::for_auth(&auth, &secret), &auth, &secret,
-                Request { url: base.join("api?mode=queue").unwrap(), method: "GET".into(), headers: vec![], body: None, timeout: None, range: None },
+                Request { url: base.join("api?mode=queue").unwrap(), method: "GET".into(), headers: vec![], body: None, timeout: None, range: None, authorization: None },
             ).await?.read().await
         }).unwrap().into_json();
         assert!(server.join().unwrap().starts_with("GET /api?mode=queue&apikey=sab-test-key "));
@@ -2210,7 +2237,7 @@ mod tests {
             .map(|(n, v)| (n.to_string(), v.to_string())).to_vec();
         let result = tauri::async_runtime::block_on(async {
             dispatch(&crate::connections::plain_client(), Credential::for_auth(&Auth::Bearer, &secret), &Auth::Bearer, &secret,
-                Request { url: base.join("whoami").unwrap(), method: "GET".into(), headers, body: None, timeout: None, range: None },
+                Request { url: base.join("whoami").unwrap(), method: "GET".into(), headers, body: None, timeout: None, range: None, authorization: None },
             ).await?.read().await
         }).unwrap().into_json();
         let sent = server.join().unwrap();

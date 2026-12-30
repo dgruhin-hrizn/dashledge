@@ -392,6 +392,32 @@ pub fn music_forget_all(kind: &str) -> Result<(), String> {
         Ok(())
     })
 }
+/// A key an imported iCUE widget's settings hold a stand-in for (`icue.rs`), under the widget
+/// and the stand-in, so no other widget's stand-in finds it.
+fn icue_account(kind: &str, name: &str) -> String {
+    format!("{kind}|icue://{name}")
+}
+pub fn icue_put(kind: &str, name: &str, key: String) -> Result<(), String> {
+    transaction(|entries| {
+        entries.insert(icue_account(kind, name), Credential { key: Some(key), ..Default::default() });
+        Ok(())
+    })
+}
+pub fn icue_get(kind: &str, name: &str) -> Result<Option<String>, String> {
+    transaction(|entries| Ok(entries.get(&icue_account(kind, name)).and_then(|c| c.key.clone())))
+}
+/// Every key a widget has, to mask in what a socket brings back.
+pub fn icue_all(kind: &str) -> Result<Vec<String>, String> {
+    let prefix = icue_account(kind, "");
+    transaction(|entries| Ok(entries.iter().filter(|(account, _)| account.starts_with(&prefix)).filter_map(|(_, c)| c.key.clone()).collect()))
+}
+pub fn icue_forget_all(kind: &str) -> Result<(), String> {
+    let prefix = icue_account(kind, "");
+    transaction(|entries| {
+        entries.retain(|account, _| !account.starts_with(&prefix));
+        Ok(())
+    })
+}
 pub fn music_set(kind: &str, id: u32, household: &str, sign_in: &crate::smapi::SignIn) -> Result<(), String> {
     music_put(kind, id, household, Some(sign_in.clone()))
 }

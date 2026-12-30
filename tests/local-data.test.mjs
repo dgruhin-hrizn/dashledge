@@ -17,6 +17,8 @@ test('the app reads and writes its data in the local data folder', () => {
   const roaming = [];
   for (const file of rust(new URL('../src-tauri/src', import.meta.url).pathname)) {
     readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+      // iCUE keeps its own files in the roaming folder, and importing reads them there.
+      if (file.endsWith('/icue.rs') && line.endsWith("// another app's folder")) return;
       if (/\bapp_data_dir\(\)|\bapp_config_dir\(\)|\bdirs::(data|config)_dir\(\)/.test(line)) roaming.push(file + ':' + (i + 1));
     });
   }

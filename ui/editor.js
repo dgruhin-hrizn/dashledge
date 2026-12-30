@@ -1431,6 +1431,7 @@ function widgetDetail(kind){
   // What it can do, in the install sheet's words.
   const manifest=installedPackages.get(kind)||packageInfo.get(kind);
   if(manifest?.apiVersion===2){
+  if(manifest?.icue)main.append(icueSites(kind));
     const can=el('ul','package-permissions');for(const line of permissionSummary(manifest))can.append(el('li','',line));
     main.append(panel('What it can do',can));
   }
@@ -1443,6 +1444,47 @@ function widgetDetail(kind){
   main.append(locations);
 }
 // Remove a widget after confirming. `done` runs after it's gone, for example to redraw
+// The sites an imported iCUE widget may reach. It says which ones it wanted and couldn't
+// have; only here can one be allowed. Views reload nothing: the next request goes through.
+function icueSites(kind){
+  const box=panel('Sites it may reach'),list=el('div','icue-sites');box.append(list);
+  const draw=async()=>{
+    try{
+      const {allowed,asked,blocked}=await invoke('icue_access',{id:kind});
+      if(!list.isConnected&&list.childElementCount)return;
+      const line=(origin,text,tone,...actions)=>{
+        const r=el('div','desk-line'),l=el('div','desk-label'),end=el('div','desk-end');
+        l.append(el('code','endpoint',origin));end.append(el('span','market-badge '+tone,text),...actions);r.append(l,end);return r;
+      };
+      const set=(label,origin,allow,style)=>{
+        const b=button(label,async()=>{try{await invoke('icue_allow',{id:kind,origin,allow});draw()}catch(e){notice(e.message||String(e))}},style);
+        b.setAttribute('aria-label',label+' '+origin);return b;
+      };
+      const rows=[...asked.map(o=>line(o,'Asking','warning',set('Allow',o,true,'primary'),set('Block',o,false))),
+        ...allowed.map(o=>line(o,'Allowed','ok',set('Block',o,false,'quiet'))),
+        ...blocked.map(o=>line(o,'Blocked','',set('Allow',o,true,'quiet')))];
+      list.replaceChildren(...(rows.length?rows:[el('p','sub','None. If it asks for one, it shows here.')]));
+    }catch(e){list.replaceChildren(el('p','sub',e.message||String(e)))}
+  };
+  draw();
+  const poll=setInterval(()=>{if(!box.isConnected){clearInterval(poll);return}draw()},4000);
+  return box;
+}
+// iCUE's own widgets folder on this computer: pick one and it goes through the same sheet
+// as a file. Only the ones the user added; CORSAIR's own stay with iCUE.
+async function importFromIcue(chooseFile){
+  const found=await invoke('icue_widgets').catch(()=>[]);
+  if(!found.length)return chooseFile();
+  const pick=select(found.map(w=>[w.folder,w.name]),found[0].folder,()=>describe()),about=el('p','sub');
+  const describe=()=>{about.textContent=found.find(w=>w.folder===pick.value)?.description||''};
+  describe();
+  const file=button('Choose a file instead…',()=>{file.closest('dialog')?.close();chooseFile()},'quiet');
+  formDialog('Import from iCUE',[el('p','','Dashledge makes its own copy. The widget stays in iCUE too.'),field('Widget',pick),about,row(file)],async()=>{
+    const bytes=new Uint8Array(await invoke('icue_widget_package',{folder:pick.value}));
+    const info=await invoke('inspect_widget_package',bytes);
+    setTimeout(()=>{try{installV2(info,bytes)}catch(e){notice(e.message||String(e))}});
+  },'Continue');
+}
 // the Marketplace.
 function removePackage(info,done,{hide=false}={}){
   // An unpacked folder is only unlinked, and an installed copy may take its place.
@@ -1581,7 +1623,7 @@ function studioCard(kind){
 // Author tools: the example package, an unpacked folder that reloads as it changes, and a
 // package file. Studio shows them; Widgets keeps what's installed.
 function authorTools(){
-  const upload=input('','file');upload.accept='.zip,.json';upload.hidden=true;
+  const upload=input('','file');upload.accept='.zip,.json,.icuewidget';upload.hidden=true;
   upload.onchange=async()=>{
     try{
       const f=upload.files[0];if(!f)return;
@@ -1621,7 +1663,8 @@ function authorTools(){
   return {upload,sample,unpacked,install:decorated('Install package…',()=>upload.click(),'plus','primary')};
 }
 function plugins(){
-  main.append(widgetsHeading('Widget Studio',row(button('Build a widget',()=>go('Studio'),'quiet'))));
+  const {upload}=authorTools();
+  main.append(widgetsHeading('Widget Studio',row(button('Import from iCUE…',()=>importFromIcue(()=>upload.click()),'quiet'),button('Build a widget',()=>go('Studio'),'quiet'))),upload);
   const removed=config.removedWidgets||[];
   if(removed.length){
     const restore=el('details','restore-widgets');restore.append(el('summary','','Restore bundled widgets'));

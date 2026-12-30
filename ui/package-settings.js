@@ -73,6 +73,7 @@ function fallback(setting) {
   if (setting.type === 'multi') return [EVERY];
   if (setting.type === 'names') return {};
   if (setting.type === 'groups') return [];
+  if (setting.type === 'color') return '#ffffff';
   return '';
 }
 
@@ -105,6 +106,10 @@ function fits(setting, value) {
       Object.keys(value).length <= MAX_CHOICES && Object.entries(value).every(([key, name]) =>
         CHOICE_VALUE.test(key) && typeof name === 'string' && name.length <= textLimit(setting));
     case 'groups': return groupsFit(value, textLimit(setting));
+    case 'color': return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+    // The ID Dashledge keeps the picture under, and a key's stand-in (icue.rs), or none.
+    case 'image': return typeof value === 'string' && /^([0-9a-f]{32})?$/.test(value);
+    case 'secret': return typeof value === 'string' && /^(dls_[0-9a-f]{32})?$/.test(value);
     default: return false;
   }
 }
@@ -481,6 +486,80 @@ export function settingsForm({schema = [], draft, webview = '', touch = false, b
     };
   }
 
+  // A picture from this computer. Dashledge copies it; the widget gets only that copy.
+  function imageEditor(setting) {
+    const id = setting.id, line = el('div', 'package-settings-check'), status = el('span', 'sub package-settings-status');
+    status.setAttribute('role', 'status');
+    const draw = () => {
+      line.replaceChildren();
+      if (draft[id]) {
+        const image = el('img', 'package-settings-picture');
+        image.src = '/page-wallpaper/' + draft[id];
+        image.alt = setting.label;
+        line.append(image);
+      }
+      // The file picker opens on this computer's screen, where the Edge can't reach it.
+      if (touch) { status.textContent = draft[id] ? '' : 'Choose a picture in Dashledge Settings on ' + thisComputerLower + '.'; line.append(status); if (!draft[id]) return; }
+      else line.append(button(draft[id] ? 'Change…' : 'Choose…', async () => {
+        try {
+          const picked = await invoke('wallpaper_import');
+          if (picked) { draft[id] = picked; draw(); changed(); }
+        } catch (error) { status.textContent = String(error?.message || error); line.append(status); }
+      }));
+      if (draft[id]) line.append(button('Remove', () => { draft[id] = ''; draw(); changed(); }));
+    };
+    draw();
+    return line;
+  }
+  // A key goes to the vault as soon as it's entered, and the draft keeps only its stand-in.
+  function secretEditor(setting) {
+    const id = setting.id, line = el('div', 'package-settings-check'), input = el('input'), status = el('span', 'sub package-settings-status');
+    status.setAttribute('role', 'status');
+    input.type = 'password';
+    input.autocomplete = 'off';
+    input.maxLength = 4096;
+    input.setAttribute('aria-label', setting.label);
+    // Most widgets only pass a key on. One that hashes it, as some media servers want, has
+    // to read it, and only the person can allow that.
+    const read = el('label', 'package-settings-row'), box = el('input'), kind = choices?.kind || '';
+    box.type = 'checkbox';
+    box.onchange = () => invoke('icue_secret_readable', {id: kind, name: draft[id], readable: box.checked}).then(changed, error => { box.checked = !box.checked; status.textContent = String(error?.message || error); });
+    read.append(box, optionText({label: 'Let the widget read this key', detail: 'Only if it says the key is wrong. Otherwise it never sees it.'}));
+    const draw = () => {
+      input.placeholder = draft[id] ? 'Saved. Type to replace it.' : 'Not set';
+      clear.hidden = read.hidden = !draft[id];
+      box.checked = false;
+      if (draft[id]) invoke('icue_secret_readable', {id: kind, name: draft[id], readable: null}).then(on => { box.checked = on === true; }, () => {});
+    };
+    const store = async text => {
+      if (!text.trim()) return;
+      input.value = '';
+      try {
+        draft[id] = await invoke('icue_secret', {id: choices?.kind || '', value: text});
+        status.textContent = '';
+        draw();
+        changed();
+      } catch (error) { status.textContent = String(error?.message || error); }
+    };
+    const clear = button('Remove', () => { draft[id] = ''; draw(); changed(); });
+    input.onchange = () => store(input.value);
+    if (touch) {
+      input.readOnly = true;
+      input.inputMode = 'none';
+      input.onclick = () => {
+        const sheet = openTouchKeyboard({title: setting.label, brand, icon, placeholder: setting.label, actionLabel: 'Save', maxLength: 4096,
+          onSubmit: () => { const text = sheet.input.value; sheet.dialog.close(); store(text); }});
+        sheet.input.type = 'password';
+        sheet.input.autocomplete = 'off';
+      };
+    }
+    draw();
+    line.append(input, clear, status);
+    const wrap = el('div', 'package-settings-list');
+    wrap.append(line, read);
+    return wrap;
+  }
+
   function editor(setting) {
     const id = setting.id;
     if (setting.type === 'multi') return multiEditor(setting);
@@ -498,6 +577,29 @@ export function settingsForm({schema = [], draft, webview = '', touch = false, b
       draw();
       return choice;
     }
+    if (setting.type === 'color') {
+      const input = el('input');
+      input.type = 'color';
+      input.value = draft[id];
+      input.setAttribute('aria-label', setting.label);
+      input.oninput = () => { draft[id] = input.value; changed(); };
+      if (!touch) return input;
+      // The Edge has no colour panel of the system's: a row of colours to tap.
+      const row = el('div', 'package-settings-swatches');
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', setting.label);
+      const draw = () => row.replaceChildren(...[...new Set([setting.default || '#ffffff', draft[id], '#ffffff', '#b7e08f', '#6fc7ff', '#ff9f6b', '#ffd76b', '#ff8fa3', '#d9a6ff', '#20231f', '#000000'])].map(color => {
+        const swatch = button('', () => { draft[id] = color; draw(); changed(); }, 'package-settings-swatch');
+        swatch.style.background = color;
+        swatch.setAttribute('aria-label', color);
+        swatch.setAttribute('aria-pressed', String(color === draft[id]));
+        return swatch;
+      }));
+      draw();
+      return row;
+    }
+    if (setting.type === 'image') return imageEditor(setting);
+    if (setting.type === 'secret') return secretEditor(setting);
     if (setting.type === 'toggle') {
       const box = el('input');
       box.type = 'checkbox';

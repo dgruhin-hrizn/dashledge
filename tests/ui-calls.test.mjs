@@ -10,6 +10,7 @@ test('bare calls in ui/ name a function the file defines', async () => {
   for (const file of (await readdir(dir)).filter(name => name.endsWith('.js'))) {
     const source = await readFile(new URL(file, dir), 'utf8');
     const calls = new Set([...source.matchAll(/(?:^|[;{}]\s*)([a-zA-Z_$][\w$]*)\(\);/gm)].map(m => m[1]));
+    calls.delete('super'); // A keyword, in a class's constructor.
     for (const name of calls) {
       const defined = new RegExp(`(function\\s*\\*?\\s*${name}\\b|(const|let|var)\\s+${name}\\b|[,{(]\\s*${name}\\s*[,})=]|\\b${name}\\s*=|import[^;]*\\b${name}\\b|window\\.${name}\\b)`);
       assert.match(source, defined, `ui/${file} calls ${name}() but never defines it`);

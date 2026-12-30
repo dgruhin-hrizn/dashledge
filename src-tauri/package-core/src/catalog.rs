@@ -200,6 +200,9 @@ pub fn check_listing(listing: &Listing, package: &[u8], maintainers: &[String]) 
     if !login(&listing.publisher) {
         return Err(format!("{at}: publisher must be a GitHub login in lowercase."));
     }
+    if listing.id.starts_with(crate::manifest::ICUE_PREFIX) {
+        return Err(format!("{at}: imported iCUE widgets stay on the computer that imported them."));
+    }
     let namespace = if listing.id.starts_with("plugin.dashledge.") {
         if !maintainers.contains(&listing.publisher) {
             return Err(format!("{at}: only Dashledge maintainers publish under plugin.dashledge."));

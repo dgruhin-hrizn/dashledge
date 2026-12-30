@@ -266,7 +266,7 @@ const MAX_SEGMENTS: usize = 20_000;
 /// Read an HLS playlist with the connection's credential, masked like any reply.
 async fn read_playlist(kind: &str, target: &Target, auth: &Auth, url: reqwest::Url) -> Result<String, String> {
     let request = package_connector::Request { url, method: "GET".into(), headers: vec![("Accept".into(), format!("{PLAYLIST}, audio/mpegurl"))],
-        body: None, timeout: Some(READ_TIMEOUT), range: None };
+        body: None, timeout: Some(READ_TIMEOUT), range: None, authorization: None };
     let mut reply = package_connector::open(kind, Some(target), auth, request).await?;
     if reply.status != 200 {
         return Err(format!("The server returned HTTP {} for the stream.", reply.status));
